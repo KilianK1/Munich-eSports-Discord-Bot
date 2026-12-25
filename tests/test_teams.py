@@ -11,6 +11,30 @@ import pytest
 import config
 from cogs import teams
 from cogs.teams import TeamCog
+from utils.club_store import ClubStore
+
+
+@pytest.fixture(autouse=True)
+def isolate_team_database(tmp_path, monkeypatch):
+    monkeypatch.setattr(teams, "CLUB_DB_FILE", tmp_path / "club.sqlite")
+
+
+def test_legacy_registration_is_imported_once(tmp_path):
+    source = tmp_path / "teams.json"
+    database = tmp_path / "club.sqlite"
+    original = {"name": "Fire", "department": "CS", "role": 100, "voice": 101, "texts": [102]}
+    source.write_text(json.dumps({"100": original}), encoding="utf-8")
+    store = ClubStore(database, 1, source)
+    assert store.teams() == {"100": original}
+
+    store.retire_team("100")
+    replacement = {**original, "role": 200, "voice": 201, "texts": [202]}
+    restarted = ClubStore(database, 1, source)
+    restarted.save_team("200", replacement)
+    assert restarted.teams() == {"200": replacement}
+    assert json.loads(source.read_text(encoding="utf-8")) == {"100": original}
+    with pytest.raises(ValueError, match="anderen Discord-Server"):
+        ClubStore(database, 2, source).initialize()
 
 
 def _role(role_id, name, *, position=1):
@@ -172,7 +196,11 @@ def test_create_rename_and_confirmed_delete(tmp_path, monkeypatch):
         await confirmation.confirm.callback(env.interaction())
         assert created_role.delete.await_count == 1
         assert not [c for c in env.channels if isinstance(c, (discord.TextChannel, discord.VoiceChannel))]
-        assert json.loads(teams.TEAMS_FILE.read_text()) == {}
+        assert cog.store.teams() == {}
+        with cog.store.session() as db:
+            archived = db.execute("SELECT name, deleted_at FROM teams WHERE role = ?", (created_role.id,)).fetchone()
+            assert archived["name"] == "Smoking Raccoons"
+            assert archived["deleted_at"] is not None
 
     asyncio.run(run())
 
@@ -350,7 +378,7 @@ def test_partial_operations_remain_recoverable_after_restart(tmp_path, monkeypat
             env.guild.create_voice_channel.side_effect = failure
         await cog.create.callback(cog, env.interaction(), "Fire", None)
         role = env.roles[-1]
-        record = teams.load_teams()[str(role.id)]
+        record = cog.store.teams()[str(role.id)]
         assert len(record["texts"]) == 4
         assert (record["voice"] is None) == (operation == "create")
 
@@ -361,17 +389,17 @@ def test_partial_operations_remain_recoverable_after_restart(tmp_path, monkeypat
             failed = env.interaction()
             await cog.rename.callback(cog, failed, "Fire", "Academy", None)
             assert failed.followup.send.call_args.args[0].startswith("❌")
-            assert teams.load_teams()[str(role.id)]["name"] == "Fire"
+            assert cog.store.teams()[str(role.id)]["name"] == "Fire"
             voice.edit.side_effect = original_edit
             cog = TeamCog(env.bot)
             await cog.rename.callback(cog, env.interaction(), "Fire", "Academy", None)
-            assert teams.load_teams()[str(role.id)]["name"] == "Academy"
+            assert cog.store.teams()[str(role.id)]["name"] == "Academy"
             assert voice.name == "Academy"
             assert role.name == "VAL Academy Team"
 
             # The previous name is free and must not overwrite the renamed team.
             await cog.create.callback(cog, env.interaction(), "Fire", None)
-            assert {team["name"] for team in teams.load_teams().values()} == {"Fire", "Academy"}
+            assert {team["name"] for team in cog.store.teams().values()} == {"Fire", "Academy"}
             return
 
         if operation == "delete":
@@ -380,13 +408,13 @@ def test_partial_operations_remain_recoverable_after_restart(tmp_path, monkeypat
             text_channels[1].delete.side_effect = failure
             await _confirm_delete(cog, env)
             assert text_channels[0] not in env.channels
-            assert teams.load_teams()  # IDs remain available for the retry.
+            assert cog.store.teams()  # IDs remain available for the retry.
             role.delete.assert_not_awaited()
             text_channels[1].delete.side_effect = original_delete
 
         cog = TeamCog(env.bot)
         await _confirm_delete(cog, env)
-        assert teams.load_teams() == {}
+        assert cog.store.teams() == {}
         role.delete.assert_awaited_once()
         assert env.channels == [env.category]
 
@@ -417,6 +445,6 @@ def test_delete_confirmation_revalidates_targets_and_authorization(tmp_path, mon
         assert confirmation.followup.send.call_args.args[0].startswith("❌")
         env.roles[-1].delete.assert_not_awaited()
         assert len(env.channels) == 3
-        assert teams.load_teams()
+        assert cog.store.teams()
 
     asyncio.run(run())

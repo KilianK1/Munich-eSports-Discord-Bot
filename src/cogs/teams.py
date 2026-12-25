@@ -1,17 +1,17 @@
 """Department-scoped team roles and channels."""
 
 import asyncio
-import json
 import logging
 import re
 import unicodedata
+from sqlite3 import Error as SQLiteError
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from config import GUILD_ID, TEAM_DEPARTMENTS, TEAMS_FILE
-from utils.persistence import atomic_write_json
+from config import CLUB_DB_FILE, GUILD_ID, TEAM_DEPARTMENTS, TEAMS_FILE
+from utils.club_store import ClubStore
 
 logger = logging.getLogger("munich_esports_bot.department.teams")
 DEPARTMENT_CHOICES = [app_commands.Choice(name=key, value=key) for key in TEAM_DEPARTMENTS]
@@ -40,22 +40,6 @@ def team_names(department: str, name: str) -> tuple[str, str, list[str]]:
     return name, role, texts
 
 
-def load_teams() -> dict:
-    try:
-        data = json.loads(TEAMS_FILE.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("invalid teams store")
-        return data
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as exc:
-        raise TeamError("Teamdatei kann nicht sicher gelesen werden. Bitte Administration kontaktieren.") from exc
-
-
-def save_teams(data: dict) -> None:
-    atomic_write_json(TEAMS_FILE, data)
-
-
 def separator_name(name: str) -> str:
     # Use the same normalization as the team's text channels.
     _, _, texts = team_names("CS", name)
@@ -63,8 +47,9 @@ def separator_name(name: str) -> str:
 
 
 class TeamCog(commands.Cog):
-    def __init__(self, bot):
+    def __init__(self, bot, store=None):
         self.bot = bot
+        self.store = store if store is not None else ClubStore(CLUB_DB_FILE, GUILD_ID, TEAMS_FILE)
         self.lock = asyncio.Lock()
 
     team_group = app_commands.Group(name="team", description="Teams verwalten", guild_ids=[GUILD_ID])
@@ -214,7 +199,7 @@ class TeamCog(commands.Cog):
                and c.name.casefold() in channel_names for c in channels):
             raise TeamError("Ein gleichnamiger Kanal existiert bereits in der Teamkategorie.")
 
-    async def _create_team(self, data, department, name, guild, category, lead, member, shared, reason):
+    async def _create_team(self, department, name, guild, category, lead, member, shared, reason):
         name, role_name, text_names = team_names(department, name)
         # Persist intent before Discord mutations, then save each returned ID so
         # a partial team can be removed after an API failure or restart.
@@ -222,8 +207,7 @@ class TeamCog(commands.Cog):
         record = {"department": department, "name": name, "role": None, "texts": [], "voice": None}
         if department == "VAL":
             record["separator"] = None
-        data[key] = record
-        save_teams(data)
+        self.store.save_team(key, record)
         role = await guild.create_role(
             name=role_name,
             colour=discord.Colour(0x8ABEFF),
@@ -233,8 +217,8 @@ class TeamCog(commands.Cog):
         )
         record["role"] = role.id
         # Use a stable key: renaming must not reserve or overwrite the old name.
-        data[str(role.id)] = data.pop(key)
-        save_teams(data)
+        self.store.save_team(str(role.id), record, previous_key=key)
+        key = str(role.id)
         # Creating a bottom role shifts the anchor's position. Fetch it again;
         # use the bulk endpoint directly so placement doesn't depend on cache events.
         anchor, _, access_roles = self._creation_resources(guild, department, await guild.fetch_roles(), shared)
@@ -264,14 +248,14 @@ class TeamCog(commands.Cog):
                 separator_name(name), category=category, overwrites=separator_overwrites, reason=reason
             )
             record["separator"] = separator.id
-            save_teams(data)
+            self.store.save_team(key, record)
         created_texts = []
         for text_name in text_names:
             channel = await guild.create_text_channel(
                 text_name, category=category, overwrites=text_overwrites, reason=reason
             )
             record["texts"].append(channel.id)
-            save_teams(data)
+            self.store.save_team(key, record)
             created_texts.append(channel)
         if department == "VAL":
             await separator.move(before=created_texts[0], reason=reason)
@@ -288,10 +272,10 @@ class TeamCog(commands.Cog):
             name, category=category, overwrites=voice_overwrites, reason=reason
         )
         record["voice"] = channel.id
-        save_teams(data)
+        self.store.save_team(key, record)
         return record
 
-    async def _rename_team(self, data, record, role, channels, new_name, reason):
+    async def _rename_team(self, key, record, role, channels, new_name, reason):
         name, role_name, text_names = team_names(record["department"], new_name)
         await role.edit(name=role_name, reason=reason)
         targets = [*text_names, name]
@@ -301,7 +285,7 @@ class TeamCog(commands.Cog):
             await channel.edit(name=target, reason=reason)
         # Keep the old lookup name until every edit succeeds, allowing retries.
         record["name"] = name
-        save_teams(data)
+        self.store.save_team(key, record)
 
     async def execute(self, interaction, action, name, department=None, new_name=None, expected=None):
         await interaction.response.defer(ephemeral=True)
@@ -309,14 +293,14 @@ class TeamCog(commands.Cog):
             async with self.lock:
                 department = self._resolve_department(interaction, department)
                 guild, roles, channels, category, lead, member = await self._fetch_context(interaction, department)
-                data = load_teams()
+                data = self.store.teams()
                 audit_action = "delete" if action == "confirm-delete" else action
                 reason = f"/team {audit_action}: {interaction.user.id}, {department}, {name}"
                 if action == "create":
                     self._check_collisions(data, department, name, roles, channels, category)
                     _, shared, _ = self._creation_resources(guild, department, roles, channels)
                     record = await self._create_team(
-                        data, department, name, guild, category, lead, member, shared, reason
+                        department, name, guild, category, lead, member, shared, reason
                     )
                 else:
                     key, record = self._resolve_team(data, department, name, roles, channels, category)
@@ -343,17 +327,15 @@ class TeamCog(commands.Cog):
                             data, department, new_name, roles, channels, category,
                             excluded=[record["role"], record["voice"], record.get("separator"), *record["texts"]],
                         )
-                    data[key] = record
-                    save_teams(data)  # Adopt exact IDs before editing/deleting anything.
+                    self.store.save_team(key, record)  # Persist exact IDs before mutating Discord.
                     if action == "rename":
-                        await self._rename_team(data, record, role, team_channels, new_name, reason)
+                        await self._rename_team(key, record, role, team_channels, new_name, reason)
                     elif action == "confirm-delete":
                         for channel in team_channels:
                             await channel.delete(reason=reason)
                         if role:
                             await role.delete(reason=reason)
-                        del data[key]
-                        save_teams(data)
+                        self.store.retire_team(key)
                 logger.info(
                     "Team action=%s department=%s name=%s actor=%s record=%s",
                     action,
@@ -374,7 +356,7 @@ class TeamCog(commands.Cog):
                 ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
-        except (discord.HTTPException, OSError):
+        except (discord.HTTPException, OSError, SQLiteError, ValueError):
             logger.exception(
                 "Team operation failed: action=%s department=%s name=%s actor=%s",
                 action,
