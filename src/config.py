@@ -62,6 +62,8 @@ POLLS_FILE = DATA_DIR / "scheduled_polls.json"
 REMINDERS_FILE = DATA_DIR / "scheduled_reminders.json"
 TEAMS_FILE = DATA_DIR / "teams.json"
 CLUB_DB_FILE = DATA_DIR / "club.sqlite"
+TEST_CLUB_DB_FILE = DATA_DIR / "club_test.sqlite"
+TEST_TEAMS_FILE = DATA_DIR / "teams_test.json"
 
 # Team management. Lead roles authorize commands; member roles receive read-only
 # visibility for their department's team voice channels.

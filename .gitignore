@@ -24,6 +24,7 @@ known_members.json
 votes.json
 scheduled_polls.json
 data/*.json
+data/*.sqlite*
 !data/.gitkeep
 
 # Local planning notes

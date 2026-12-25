@@ -16,7 +16,42 @@ TEAM_SCHEMA = (
     )""",
     "CREATE UNIQUE INDEX active_team_key ON teams(key) WHERE deleted_at IS NULL",
 )
-SCHEMAS = (TEAM_SCHEMA,)
+MATCH_SCHEMA = (
+    """CREATE TABLE matches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, game TEXT NOT NULL,
+        team_role_id INTEGER NOT NULL REFERENCES teams(role), opponent TEXT NOT NULL,
+        league TEXT NOT NULL, format TEXT NOT NULL, scheduled_at TEXT NOT NULL,
+        created_by INTEGER NOT NULL, owner_id INTEGER NOT NULL, channel_id INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('scheduled', 'completed', 'cancelled', 'deleted')),
+        own_score INTEGER CHECK (own_score BETWEEN 0 AND 999),
+        opponent_score INTEGER CHECK (opponent_score BETWEEN 0 AND 999),
+        stream_url TEXT NOT NULL, match_page_url TEXT NOT NULL, game_icon TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, calendar_week TEXT NOT NULL,
+        CHECK ((own_score IS NULL) = (opponent_score IS NULL)),
+        CHECK (status != 'completed' OR own_score IS NOT NULL)
+    )""",
+    "CREATE INDEX matches_date ON matches(scheduled_at, id)",
+    "CREATE INDEX matches_week ON matches(calendar_week, scheduled_at)",
+    "CREATE INDEX matches_team ON matches(team_role_id, scheduled_at)",
+    """CREATE TABLE match_events (
+        id INTEGER PRIMARY KEY, match_id INTEGER REFERENCES matches(id), actor_id INTEGER NOT NULL,
+        action TEXT NOT NULL, at TEXT NOT NULL, details TEXT NOT NULL
+    )""",
+    "CREATE INDEX events_match ON match_events(match_id, id)",
+    "CREATE TABLE discord_jobs (key TEXT PRIMARY KEY, revision INTEGER NOT NULL)",
+    "CREATE TABLE discord_posts (key TEXT PRIMARY KEY, channel_id INTEGER NOT NULL, pages TEXT NOT NULL)",
+    "CREATE INDEX discord_posts_channel ON discord_posts(channel_id)",
+    """CREATE TRIGGER refresh_renamed_team AFTER UPDATE OF name ON teams
+       WHEN old.name != new.name AND new.role IS NOT NULL BEGIN
+        INSERT INTO discord_jobs SELECT 'week:' || calendar_week, 1 FROM matches
+          WHERE team_role_id = new.role AND status != 'deleted' GROUP BY calendar_week
+          ON CONFLICT(key) DO UPDATE SET revision = revision + 1;
+        INSERT INTO discord_jobs SELECT 'match:' || id, 1 FROM matches
+          WHERE team_role_id = new.role AND status != 'deleted'
+          ON CONFLICT(key) DO UPDATE SET revision = revision + 1;
+       END""",
+)
+SCHEMAS = (TEAM_SCHEMA, MATCH_SCHEMA)
 
 
 class ClubStore:

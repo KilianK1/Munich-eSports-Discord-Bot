@@ -527,6 +527,7 @@ async def _setup_hook():
     logger.info("Scheduled polls cog loaded.")
     await bot.load_extension("cogs.scheduled_reminders")
     logger.info("Scheduled reminders cog loaded.")
+    await bot.load_extension("cogs.match_results")
     await bot.tree.sync(guild=discord.Object(id=GUILD_ID))
     logger.info("Slash commands synced.")
 
@@ -559,6 +560,11 @@ async def on_ready():
 def main(argv: list[str] | None = None) -> None:
     configure_logging()
     args = sys.argv[1:] if argv is None else argv
+    if "--results-only" in args:
+        from cogs.match_results import run_results_only
+
+        run_results_only(DISCORD_TOKEN)
+        return
     if "--dry-run" in args:
         bot.dry_run = True
 

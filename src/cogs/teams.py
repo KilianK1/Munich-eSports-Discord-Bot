@@ -11,6 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from config import CLUB_DB_FILE, GUILD_ID, TEAM_DEPARTMENTS, TEAMS_FILE
+from utils.choices import string_choices
 from utils.club_store import ClubStore
 
 logger = logging.getLogger("munich_esports_bot.department.teams")
@@ -348,6 +349,7 @@ class TeamCog(commands.Cog):
                 "create": "erstellt",
                 "rename": "umbenannt",
                 "confirm-delete": "entfernt",
+                "register-existing": "für Matches registriert",
             }[action]
             await interaction.followup.send(f"✅ Team wurde {success}.", ephemeral=True)
         except TeamError as exc:
@@ -399,6 +401,57 @@ class TeamCog(commands.Cog):
     @app_commands.choices(department=DEPARTMENT_CHOICES)
     async def delete(self, interaction: discord.Interaction, team: str, department: str | None = None):
         await self.execute(interaction, "delete", team, department)
+
+    @team_group.command(name="register-existing", description="Registriert eine vorhandene Teamrolle und ihre Kanäle")
+    async def register_existing(self, interaction: discord.Interaction, team: str, department: str | None = None):
+        await self.execute(interaction, "register-existing", team, department)
+
+    @rename.autocomplete("team")
+    @delete.autocomplete("team")
+    @register_existing.autocomplete("team")
+    async def team_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        try:
+            department = self._resolve_department(interaction, getattr(interaction.namespace, "department", None))
+            records = self.store.teams()
+        except (TeamError, SQLiteError, ValueError, OSError):
+            return []
+        names = {team["name"] for team in records.values() if team["department"] == department}
+        if interaction.command.name == "register-existing":
+            for role in interaction.guild.roles:
+                if role.name.startswith(f"{department} Team "):
+                    names.add(role.name.removeprefix(f"{department} Team "))
+                elif role.name in {f"{department} Main Team", f"{department} Academy Team"}:
+                    names.add(role.name.removeprefix(f"{department} ").removesuffix(" Team"))
+        return string_choices(((name, name) for name in sorted(names, key=str.casefold)), current)
+
+    @team_group.command(name="list", description="Zeigt registrierte Teams und fehlende Rollen oder Kanäle")
+    async def list_teams(self, interaction: discord.Interaction, department: str | None = None):
+        try:
+            department = self._resolve_department(interaction, department)
+            records = self.store.teams()
+        except TeamError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except (SQLiteError, ValueError, OSError):
+            logger.exception("Could not read team registry.")
+            await interaction.response.send_message("Die Teams konnten nicht geladen werden.", ephemeral=True)
+            return
+        guild = interaction.guild
+        lines = []
+        for record in sorted(records.values(), key=lambda team: team["name"].casefold()):
+            if record["department"] != department:
+                continue
+            ids = [record["voice"], *record["texts"]]
+            if department == "VAL":
+                ids.append(record.get("separator"))
+            missing = (not guild.get_role(record["role"]) or not record["texts"]
+                       or any(channel is None or not guild.get_channel(channel) for channel in ids))
+            name = discord.utils.escape_markdown(record["name"])
+            lines.append(f"• {name}" + (" · Rolle oder Kanal fehlt" if missing else ""))
+        message = "\n".join(lines) or "Für diese Abteilung sind keine Teams registriert."
+        if len(message) > 1900:
+            message = message[:1850].rsplit("\n", 1)[0] + "\n… weitere Teams"
+        await interaction.response.send_message(message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 class DeleteTeamView(discord.ui.View):

@@ -1,0 +1,617 @@
+import asyncio
+import json
+import sqlite3
+from dataclasses import replace
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import discord
+import pytest
+from discord.ext import commands
+
+import bot
+from cogs.match_results import MatchResultsCog
+from config import GUILD_ID, STAFF_ROLE_ID
+from utils.match_results import ResultsSettings
+
+
+CAPTAIN = 50
+TEAM = 51
+RL_TEAM = 53
+
+
+def http_error(error, status):
+    return error(SimpleNamespace(status=status, reason="test response"), "simulated Discord response")
+
+
+@pytest.fixture
+def results(tmp_path, monkeypatch):
+    class TestClock(datetime):
+        instant = datetime(2026, 12, 25, 16, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.instant.astimezone(tz)
+
+    monkeypatch.setattr("cogs.match_results.datetime", TestClock)
+    guild_roles = {}
+    guild = SimpleNamespace(id=GUILD_ID, get_role=guild_roles.get)
+    author = SimpleNamespace(id=999)
+    next_message_id = iter(range(1000, 10000))
+
+    def make_channel():
+        channel = Mock(spec=discord.TextChannel, guild=guild)
+        channel.messages = {}
+        channel.pings = []
+        channel.lose_next_response = False
+
+        async def send(content, **kwargs):
+            mentions = kwargs["allowed_mentions"].to_dict()
+            if kwargs.get("delete_after"):
+                assert mentions["parse"] == [] and len(mentions["roles"]) == 1
+                channel.pings.append(content)
+                return
+            else:
+                assert mentions == {"parse": []}
+            message_id = next(next_message_id)
+            message = SimpleNamespace(id=message_id, content=content, embeds=kwargs.get("embeds", []), author=author)
+
+            async def edit(*, content, allowed_mentions, embeds):
+                assert allowed_mentions.to_dict() == {"parse": []}
+                message.content = content
+                message.embeds = embeds
+
+            async def delete():
+                channel.messages.pop(message_id)
+
+            message.edit = edit
+            message.delete = delete
+            channel.messages[message_id] = message
+            if channel.lose_next_response:
+                channel.lose_next_response = False
+                raise http_error(discord.HTTPException, 500)
+            return message
+
+        async def missing_message(**kwargs):
+            raise http_error(discord.NotFound, 404)
+
+        async def history(**kwargs):
+            for message in reversed(list(channel.messages.values())):
+                yield message
+
+        missing = SimpleNamespace(edit=missing_message, delete=missing_message)
+        channel.send = AsyncMock(side_effect=send)
+        channel.get_partial_message.side_effect = lambda message_id: channel.messages.get(message_id, missing)
+        channel.history = history
+        return channel
+
+    input_channel, other_input, output_channel = make_channel(), make_channel(), make_channel()
+    input_channel.mention = "<#10>"
+    input_channel.permissions_for.return_value = SimpleNamespace(view_channel=True)
+    other_input.permissions_for.return_value = SimpleNamespace(view_channel=False)
+    guild.get_channel = {10: input_channel, 11: other_input, 20: output_channel}.get
+    client = SimpleNamespace(user=author, get_channel=guild.get_channel)
+    settings = ResultsSettings(GUILD_ID, 20, {10: "VAL", 11: "RL"}, tmp_path / "data" / "results.sqlite",
+                               CAPTAIN, frozenset({STAFF_ROLE_ID}))
+    cog = MatchResultsCog(client, settings)
+    cog.store.save_team(str(TEAM), dict(department="VAL", name="München", role=TEAM, texts=[81], voice=71))
+    cog.store.save_team(str(RL_TEAM), dict(department="RL", name="Main", role=RL_TEAM, texts=[83], voice=73))
+    next_interaction_id = iter(range(2000, 3000))
+
+    def interaction(*, user_id=42, channel_id=10, guild_id=GUILD_ID, roles=None, manage_guild=False, command=None, **options):
+        if roles is None:
+            roles = (CAPTAIN, RL_TEAM if channel_id == 11 else TEAM)
+        return SimpleNamespace(
+            id=next(next_interaction_id), channel_id=channel_id, guild_id=guild_id,
+            guild=guild if guild_id == guild.id else None,
+            user=SimpleNamespace(id=user_id, roles=[guild_roles.get(role, SimpleNamespace(id=role, name=str(role), mentionable=True)) for role in roles]),
+            permissions=SimpleNamespace(manage_guild=manage_guild),
+            command=SimpleNamespace(name=command) if command else None, namespace=SimpleNamespace(**options),
+            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock(), send_modal=AsyncMock(), edit_message=AsyncMock()),
+            edit_original_response=AsyncMock(),
+        )
+
+    async def add(ctx=None, *, publish=True, **options):
+        ctx = ctx or interaction()
+        fields = dict(gegner_team="Gegner", datum="31.12.2026", uhrzeit="19:00", liga="Winterliga")
+        await cog.result_add.callback(cog, ctx, **(fields | options))
+        if ctx.edit_original_response.await_count and "angelegt" in reply(ctx):
+            ctx.match_id = reply(ctx).split("`")[1]
+            if publish:
+                await cog.retry_publications()
+        return ctx
+
+    return SimpleNamespace(cog=cog, client=client, settings=settings, clock=TestClock, input=input_channel, output=output_channel,
+                           guild=guild, guild_roles=guild_roles,
+                           interaction=interaction, add=add)
+
+
+def content(channel):
+    parts = []
+    for message in channel.messages.values():
+        parts.append(message.content)
+        for embed in message.embeds:
+            parts.extend((embed.title or "", embed.description or ""))
+            parts.extend(f"{field.name}\n{field.value}" for field in embed.fields)
+    return "\n".join(parts)
+
+
+def reply(interaction):
+    return interaction.edit_original_response.await_args.kwargs["content"]
+
+
+def test_result_lifecycle_moves_week_and_preserves_fields(results):
+    async def run():
+        original = await results.add(stream_link="https://example.com/stream(2)", format="BO3")
+        result_id = original.match_id
+        old_post = next(iter(results.output.messages))
+        input_post = next(iter(results.input.messages))
+        assert "KW 53/2026" in content(results.output)
+        assert "Geplant" in content(results.output)
+        assert result_id in content(results.input)
+        assert results.input.messages[input_post].embeds[0].title == "VALORANT · Geplant"
+        assert "[Stream](https://example.com/stream%282%29)" in content(results.input)
+        assert results.output.messages[old_post].embeds[0].title == "Donnerstag, 31.12."
+
+        edit = results.interaction()
+        await results.cog.result_edit.callback(results.cog, edit, result_id, uhrzeit=" 20:30 ")
+        results.clock.instant = datetime(2026, 12, 31, 21, tzinfo=timezone.utc)
+        await results.cog.match_result.callback(results.cog, results.interaction(), result_id, 2, 1)
+        await results.cog.retry_publications()
+        assert list(results.output.messages) == [old_post]
+        assert "20:30 Uhr" in content(results.input)
+        assert "2:1" in content(results.output)
+        assert results.input.messages[input_post].embeds[0].description.startswith("München **2:1** Gegner")
+        assert results.output.messages[old_post].embeds[0].description.startswith("**20:30 Uhr**")
+
+        move = results.interaction(roles=[STAFF_ROLE_ID])
+        await results.cog.admin_edit.callback(results.cog, move, result_id, datum="04.01.27", stream_link="-")
+        await results.cog.retry_publications()
+        assert "KW 01/2027" in content(results.output)
+        assert "20:30 Uhr" in content(results.output)
+        assert "example.com" not in content(results.output)
+        assert old_post not in results.output.messages
+        assert list(results.input.messages) == [input_post]
+
+        restarted = MatchResultsCog(results.client, results.settings)
+        delete = results.interaction(roles=[STAFF_ROLE_ID], user_id=55)
+        await restarted.result_delete.callback(restarted, delete, result_id, True)
+        await restarted.retry_publications()
+        assert not restarted.store.list_matches() and not restarted.store.jobs() and not restarted.store.post_keys()
+        assert not results.input.messages and not results.output.messages
+
+    asyncio.run(run())
+
+
+def test_writes_are_scoped_to_guild_input_channel_and_author_or_staff(results):
+    async def run():
+        for kwargs in ({"channel_id": 20}, {"guild_id": 123}):
+            blocked = await results.add(results.interaction(**kwargs))
+            blocked.response.send_message.assert_awaited_once()
+            if "channel_id" in kwargs:
+                assert "<#10>" in blocked.response.send_message.await_args.args[0]
+        assert not results.cog.store.list_matches()
+
+        original = await results.add()
+        for intruder in (results.interaction(user_id=99), results.interaction(channel_id=11)):
+            await results.cog.match_result.callback(results.cog, intruder, original.match_id, 2, 0)
+            assert "aktualisiert" not in reply(intruder)
+        await results.cog.result_delete.callback(results.cog, results.interaction(user_id=99), original.match_id, True)
+        assert results.cog.store.get_match(int(original.match_id)) is not None
+        assert "Geplant" in content(results.output)
+
+    asyncio.run(run())
+
+
+def test_team_selection_and_archive_survive_rename_and_delete(results):
+    async def run():
+        store = results.cog.store
+        academy = dict(department="VAL", name="Academy", role=52, voice=72, texts=[82])
+        store.save_team("52", academy)
+        unauthorized = await results.add(results.interaction(roles=[TEAM]))
+        assert "Captain-Rolle" in reply(unauthorized)
+        ambiguous = await results.add(results.interaction(roles=[CAPTAIN, TEAM, 52]))
+        assert "Vorschlagsliste" in reply(ambiguous)
+        eligible = results.interaction(roles=[CAPTAIN, TEAM, 52, RL_TEAM], command="add")
+        suggestions = await results.cog.team_autocomplete(eligible, "Academy")
+        assert [(choice.name, choice.value) for choice in suggestions] == [("Academy", "52")]
+        added = await results.add(results.interaction(roles=[CAPTAIN, 52, RL_TEAM]))
+        assert store.get_match(int(added.match_id)).team_display_name == "Academy"
+        assert "<@&52>" in results.input.pings[0]
+
+        store.save_team("52", {**academy, "name": "Neuer Teamname"})
+        await results.cog.retry_publications()
+        assert "Neuer Teamname" in content(results.output)
+        assert "Neuer Teamname" in content(results.input)
+        store.retire_team("52")
+        store.save_team("54", {**academy, "name": "Neuer Teamname", "role": 54})
+        store.request_calendar(42, None)
+        await results.cog.retry_publications()
+        assert "Neuer Teamname" in content(results.output)
+        assert not store.list_matches(team_role_id=54)
+        assert not await results.cog.team_autocomplete(results.interaction(roles=[CAPTAIN, 52]), "")
+
+    asyncio.run(run())
+
+
+def test_match_setup_suggests_recent_competitions_and_accepts_new_names(results):
+    async def run():
+        older = await results.add(publish=False, gegner_team="Stadt Nord", liga="BÖ Cup")
+        own = await results.add(publish=False, gegner_team="Stadt Süd", liga="Bö Cup")
+        await results.add(results.interaction(channel_id=11), publish=False, liga="Rocket League Open")
+        ctx = results.interaction(command="add")
+
+        assert [choice.value for choice in await results.cog.league_autocomplete(ctx, "bö")] == ["Bö Cup"]
+        assert [choice.value for choice in await results.cog.opponent_autocomplete(ctx, "stadt")] == ["Stadt Süd", "Stadt Nord"]
+        assert not await results.cog.league_autocomplete(ctx, "rocket")
+        assert (await results.cog.date_autocomplete(ctx, "morgen"))[0].value == "2026-12-26"
+        assert [choice.value for choice in await results.cog.time_autocomplete(ctx, "7:")] == ["07:00", "07:15", "07:30", "07:45"]
+        assert [choice.value for choice in await results.cog.format_autocomplete(ctx, "3")] == ["BO3"]
+
+        new = await results.add(publish=False, liga="Neues Turnier")
+        assert results.cog.store.get_match(int(new.match_id)).league == "Neues Turnier"
+        staff_edit = results.interaction(channel_id=20, roles=[STAFF_ROLE_ID], command="admin-edit", ergebnis_id=own.match_id)
+        assert [choice.value for choice in await results.cog.league_autocomplete(staff_edit, "bö")] == ["Bö Cup"]
+        assert results.cog.store.get_match(int(older.match_id)).league == "BÖ Cup"
+
+    asyncio.run(run())
+
+
+def test_match_choices_and_single_result_button_match_user_permissions(results):
+    async def run():
+        own = await results.add(publish=False, gegner_team="Eigener Gegner")
+        foreign = await results.add(results.interaction(user_id=82), publish=False, gegner_team="Fremder Gegner")
+        other_channel = await results.add(results.interaction(channel_id=11), publish=False)
+        captain = results.interaction(command="edit")
+        choices = await results.cog.match_autocomplete(captain, "gegner")
+        assert [choice.value for choice in choices] == [own.match_id]
+        assert "Eigener Gegner" in choices[0].name
+        forbidden = results.interaction(command="admin-delete")
+        assert not await results.cog.match_autocomplete(forbidden, "")
+        staff = results.interaction(channel_id=20, roles=[STAFF_ROLE_ID], command="admin-delete")
+        assert {choice.value for choice in await results.cog.match_autocomplete(staff, "")} == {own.match_id, foreign.match_id, other_channel.match_id}
+
+        await results.cog.list_matches.callback(results.cog, captain)
+        view = captain.response.send_message.await_args.kwargs["view"]
+        button, = view.children
+        assert isinstance(button, discord.ui.Button) and button.label == "Ergebnis eintragen"
+        assert not await view.interaction_check(results.interaction(user_id=82))
+        assert await view.interaction_check(captain)
+        await button.callback(captain)
+        assert captain.response.send_modal.await_args.args[0].match.id == int(own.match_id)
+
+    asyncio.run(run())
+
+
+def test_open_match_list_has_navigation_buttons(results):
+    async def run():
+        for index in range(11):
+            await results.add(publish=False, gegner_team=f"Team {index + 1:02d}")
+        ctx = results.interaction(command="list")
+        await results.cog.list_matches.callback(results.cog, ctx)
+        shown = ctx.response.send_message.await_args.kwargs
+        view = shown["view"]
+        assert len(shown["embed"].fields) == 10
+        assert view.previous.disabled and not view.next_page.disabled
+        await view.next_page.callback(ctx)
+        page = ctx.response.edit_message.await_args.kwargs["embed"]
+        assert page.title.endswith("2/2") and len(page.fields) == 1
+        assert view.next_page.disabled and not view.previous.disabled
+        await view.previous.callback(ctx)
+        assert ctx.response.edit_message.await_args.kwargs["embed"].title.endswith("1/2")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("options", [
+    {"datum": "31.02.2026"}, {"uhrzeit": "24:05"}, {"mein_team": " "},
+    {"stream_link": "ftp://example.com/stream"}, {"liga": "x" * 81},
+])
+def test_invalid_match_fields_do_not_write_state(results, options):
+    interaction = asyncio.run(results.add(**options))
+    assert "angelegt" not in reply(interaction)
+    assert not results.cog.store.list_matches()
+    assert not results.input.messages and not results.output.messages
+
+
+def test_parallel_adds_are_sorted_and_weekly_pages_shrink(results):
+    async def run():
+        matches = await asyncio.gather(*(
+            results.add(gegner_team=f"Team {hour:02d} " + "🚀" * 60, uhrzeit=f"{hour}:30", liga="Liga " + "x" * 70,
+                        stream_link="https://example.com/" + "x" * 270, match_link="https://example.com/" + "y" * 270)
+            for hour in reversed(range(10))
+        ))
+        pages = list(results.output.messages.values())
+        assert len(pages) > 1
+        assert all(sum(len((embed.title + embed.description).encode("utf-16-le")) // 2 for embed in page.embeds) <= 6000 for page in pages)
+        for hour in range(9):
+            assert content(results.output).index(f"Team {hour:02d}") < content(results.output).index(f"Team {hour + 1:02d}")
+
+        for match in matches[:-1]:
+            await results.cog.result_delete.callback(results.cog, results.interaction(roles=[STAFF_ROLE_ID]), match.match_id, True)
+        await results.cog.retry_publications()
+        assert len(results.output.messages) == 1
+        assert "Team 00" in content(results.output)
+
+    asyncio.run(run())
+
+
+def test_restart_recovers_accepted_send_and_rebuilds_deleted_messages(results):
+    async def run():
+        results.output.lose_next_response = True
+        original = await results.add()
+        assert "Hintergrund" in reply(original)
+        assert len(results.output.messages) == 1
+        assert set(results.cog.store.jobs()) == {"week:2026-W53"}
+
+        restarted = MatchResultsCog(results.client, results.settings)
+        await restarted.retry_publications()
+        assert len(results.output.messages) == 1
+        assert not restarted.store.jobs()
+        results.output.send.assert_awaited_once()
+
+        missing = next(iter(results.output.messages))
+        del results.output.messages[missing]
+        sync = results.interaction(roles=[STAFF_ROLE_ID], user_id=55)
+        await restarted.result_sync.callback(restarted, sync, "2026-W53")
+        await restarted.retry_publications()
+        assert not restarted.store.jobs()
+        assert len(results.output.messages) == 1 and missing not in results.output.messages
+
+    asyncio.run(run())
+
+
+def test_repair_puts_weekly_pages_back_in_discord_order(results):
+    async def run():
+        for hour in range(10):
+            await results.add(gegner_team=f"Team {hour:02d} " + "🚀" * 60, uhrzeit=f"{hour}:30", liga="x" * 75,
+                              stream_link="https://example.com/" + "x" * 270, match_link="https://example.com/" + "y" * 270)
+        other = await results.add(datum="04.01.27")
+        pages = results.cog.store.post("week:2026-W53")["pages"]
+        assert len(pages) == 2
+        del results.output.messages[pages[0]["message_id"]]
+        other_message_id = results.cog.store.post(f"match:{other.match_id}")["pages"][0]["message_id"]
+        other_message = results.input.messages[other_message_id]
+        original_edit = other_message.edit
+        other_message.edit = AsyncMock(wraps=original_edit)
+
+        ctx = results.interaction(roles=[STAFF_ROLE_ID])
+        await results.cog.result_sync.callback(results.cog, ctx, "2026-W53")
+        await results.cog.retry_publications()
+        fixed = [msg.content for msg in results.output.messages.values() if "KW 53/2026" in msg.content]
+        assert [page.splitlines()[-1][-1] for page in fixed] == ["1", "2"]
+        other_message.edit.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_empty_edit_and_invalid_record_do_not_change_posts(results):
+    async def run():
+        added = await results.add()
+        ctx = results.interaction()
+        await results.cog.result_edit.callback(results.cog, ctx, added.match_id)
+        ctx.response.send_message.assert_awaited_once()
+        with sqlite3.connect(results.settings.file_path) as db, pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE matches SET scheduled_at = NULL WHERE id = ?", (added.match_id,))
+        assert results.cog.store.get_match(int(added.match_id)).local_start.year == 2026
+        assert not results.cog.store.jobs()
+        assert results.input.send.await_count == 2
+        assert len(results.input.pings) == len(results.input.messages) == 1
+        results.output.send.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_calendar_focus_list_modal_cancel_and_transfer(results):
+    async def run():
+        live = await results.add(gegner_team="Live Team", datum="25.12.26", uhrzeit="16:30")
+        soon = await results.add(gegner_team="Soon Team", datum="2026-12-25", uhrzeit="20:00")
+        awaiting = await results.add(gegner_team="Past Team", datum="25.12.26", uhrzeit="10:00")
+        await results.add(results.interaction(user_id=82), gegner_team="Anderes Team")
+
+        focus_page = results.cog.store.post("focus:calendar")["pages"][0]
+        focus_embed = results.output.messages[focus_page["message_id"]].embeds[0]
+        focus = {field.name: field.value for field in focus_embed.fields}
+        assert "Live Team" in focus["Voraussichtlich live"]
+        assert "Soon Team" in focus["Demnächst"]
+        assert "Past Team" in focus["Ergebnis offen"]
+        del results.output.messages[focus_page["message_id"]]
+        await results.cog.on_raw_message_delete(SimpleNamespace(
+            guild_id=GUILD_ID, channel_id=20, message_id=focus_page["message_id"],
+        ))
+        await results.cog.retry_publications()
+        restored_id = results.cog.store.post("focus:calendar")["pages"][0]["message_id"]
+        assert results.output.messages[restored_id].embeds[0].to_dict() == focus_embed.to_dict()
+
+        ctx = results.interaction()
+        await results.cog.list_matches.callback(results.cog, ctx)
+        listing = ctx.response.send_message.await_args.kwargs
+        assert len(listing["embed"].fields) == 3
+        assert listing["ephemeral"] is True
+        values = {choice.value for choice in listing["view"].select.options}
+        assert values == {live.match_id, soon.match_id, awaiting.match_id}
+
+        selection = listing["view"].select
+        selection._values = [awaiting.match_id]
+        await selection.callback(ctx)
+        modal = ctx.response.send_modal.await_args.args[0]
+        modal.own_score._value = "2"
+        modal.opponent_score._value = "0"
+        await modal.on_submit(results.interaction())
+        await results.cog.cancel.callback(results.cog, results.interaction(), soon.match_id)
+        await results.cog.transfer.callback(
+            results.cog, results.interaction(channel_id=20, roles=[STAFF_ROLE_ID]), live.match_id,
+            SimpleNamespace(bot=False, id=82, roles=results.interaction().user.roles),
+        )
+        forbidden = results.interaction()
+        await results.cog.match_result.callback(results.cog, forbidden, live.match_id, 2, 1)
+        assert "anderen Captain" in reply(forbidden)
+        await results.cog.match_result.callback(results.cog, results.interaction(user_id=82), live.match_id, 2, 1)
+        await results.cog.retry_publications()
+        store = results.cog.store
+        assert store.get_match(int(soon.match_id)).status == "cancelled"
+        assert store.get_match(int(awaiting.match_id)).score_text == "2:0"
+        assert store.get_match(int(live.match_id)).created_by == 42
+        assert store.get_match(int(live.match_id)).owner_id == 82
+        assert [event["action"] for event in store.events()[-4:]] == ["result", "cancel", "transfer", "result"]
+        assert "Abgesagt" in content(results.output)
+        assert "Matchkalender · Live" not in content(results.output)
+
+    asyncio.run(run())
+
+
+def test_rebuild_keeps_week_order_after_restart(results):
+    async def run():
+        await results.add(datum="04.01.27")
+        await results.add(datum="31.12.26")
+        original_order = [msg.content.splitlines()[0] for msg in results.output.messages.values()]
+        assert "KW 01/2027" in original_order[0]
+        results.output.lose_next_response = True
+
+        ctx = results.interaction(channel_id=20, roles=[STAFF_ROLE_ID])
+        await results.cog.rebuild.callback(results.cog, ctx, True)
+        assert "Hintergrund" in reply(ctx)
+        await results.cog.retry_publications()
+        assert results.cog.store.metadata("rebuild") == "publish"
+        assert len(results.output.messages) == 1
+
+        restarted = MatchResultsCog(results.client, results.settings)
+        await restarted.retry_publications()
+        assert not restarted.store.jobs() and restarted.store.metadata("rebuild") is None
+        assert restarted.store.events()[-1]["action"] == "calendar_rebuild"
+        repaired_order = [msg.content.splitlines()[0] for msg in results.output.messages.values()]
+        assert repaired_order == list(reversed(original_order))
+
+    asyncio.run(run())
+
+
+def test_result_form_rechecks_roles_and_match_version(results):
+    async def run():
+        cog = results.cog
+        added = await results.add(publish=False, datum="25.12.26", uhrzeit="10:00")
+        match = cog.store.get_match(int(added.match_id))
+        lost_role = results.interaction(roles=[CAPTAIN])
+        await cog.record_score(lost_role, added.match_id, 2, 1, match.updated_at)
+        assert "fehlt die Team- oder Captain-Rolle" in reply(lost_role)
+        await cog.result_edit.callback(cog, results.interaction(), added.match_id, liga="Finale")
+        stale = results.interaction()
+        await cog.record_score(stale, added.match_id, 2, 1, match.updated_at)
+        assert "inzwischen geändert" in reply(stale)
+        assert cog.store.get_match(match.id).status == "scheduled"
+        staff_without_role = results.interaction(manage_guild=True, command="admin-edit")
+        assert not await cog.match_autocomplete(staff_without_role, "")
+        await cog.admin_edit.callback(cog, staff_without_role, added.match_id, eigene_punkte=2, gegner_punkte=1)
+        assert "Verwaltung" in staff_without_role.response.send_message.await_args.args[0]
+        cog.store.retire_team(str(TEAM))
+        staff = results.interaction(roles=[STAFF_ROLE_ID], channel_id=20)
+        await cog.admin_edit.callback(cog, staff, added.match_id, eigene_punkte=0, gegner_punkte=0)
+        assert cog.store.get_match(match.id).score_text == "0:0"
+
+    asyncio.run(run())
+
+
+def test_slow_discord_request_does_not_block_or_drop_a_new_result(results):
+    async def run():
+        added = await results.add(publish=False)
+        sending, release = asyncio.Event(), asyncio.Event()
+        original_send = results.output.send.side_effect
+
+        async def slow_send(**message):
+            sending.set()
+            await release.wait()
+            return await original_send(**message)
+
+        results.output.send.side_effect = slow_send
+        publish = asyncio.create_task(results.cog.retry_publications())
+        try:
+            await asyncio.wait_for(sending.wait(), timeout=2)
+            results.clock.instant = datetime(2026, 12, 31, 21, tzinfo=timezone.utc)
+            ctx = results.interaction()
+            await asyncio.wait_for(results.cog.match_result.callback(results.cog, ctx, added.match_id, 2, 1), timeout=2)
+            assert results.cog.store.get_match(int(added.match_id)).score_text == "2:1"
+            assert results.cog.store.jobs()["week:2026-W53"] == 2
+        finally:
+            release.set()
+            await publish
+        assert results.cog.store.jobs()["week:2026-W53"] == 2
+        await results.cog.retry_publications()
+        assert not results.cog.store.jobs()
+        assert len(results.output.messages) == 1 and "2:1" in content(results.output)
+
+    asyncio.run(run())
+
+
+def test_write_failure_or_corrupt_file_never_sends_messages(results, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(results.cog.store, "change_match", Mock(side_effect=sqlite3.OperationalError("simulated disk failure")))
+        interaction = asyncio.run(results.add())
+        assert "gespeichert werden" in reply(interaction)
+    assert not results.input.messages and not results.output.messages
+    assert not results.cog.store.list_matches()
+
+    results.settings.file_path.write_bytes(b"not a SQLite database")
+    interaction = asyncio.run(results.add())
+    assert "gelesen" in reply(interaction)
+    assert results.settings.file_path.read_bytes() == b"not a SQLite database"
+    assert not results.input.messages and not results.output.messages
+
+
+def test_results_extension_registers_guild_commands_only_when_configured(monkeypatch):
+    monkeypatch.delenv("RESULTS_CHANNEL_ID", raising=False)
+    monkeypatch.delenv("RESULTS_INPUT_CHANNELS", raising=False)
+
+    async def run():
+        async with commands.Bot(command_prefix="!", intents=discord.Intents.none()) as client:
+            await client.load_extension("cogs.match_results")
+            assert not client.tree.get_commands(guild=discord.Object(id=GUILD_ID))
+            monkeypatch.setenv("RESULTS_CHANNEL_ID", "20")
+            monkeypatch.setenv("RESULTS_INPUT_CHANNELS", json.dumps({"10": "VAL"}))
+            monkeypatch.setenv("RESULTS_CAPTAIN_ROLE_ID", "50")
+            await client.reload_extension("cogs.match_results")
+            registered = client.tree.get_commands(guild=discord.Object(id=GUILD_ID))
+            assert {command.name for command in registered} == {"match", "match-calendar"}
+            group = next(command for command in registered if command.name == "match")
+            add = group.get_command("add")
+            assert {option.name for option in add.parameters if option.autocomplete} == {"mein_team", "gegner_team", "liga", "datum", "uhrzeit", "format"}
+            assert group.get_command("result").get_parameter("ergebnis_id").autocomplete
+            assert not client.tree.get_commands()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("other_commands", [[], [SimpleNamespace(name="team", type=discord.AppCommandType.chat_input)]])
+def test_results_only_uses_test_guild_and_preserves_other_commands(monkeypatch, other_commands):
+    test_guild = GUILD_ID + 1
+    monkeypatch.setenv("RESULTS_TEST_GUILD_ID", str(test_guild))
+    monkeypatch.setenv("RESULTS_CHANNEL_ID", "20")
+    monkeypatch.setenv("RESULTS_INPUT_CHANNELS", '{"10":"VALORANT"}')
+    monkeypatch.setenv("RESULTS_CAPTAIN_ROLE_ID", "50")
+    monkeypatch.setattr(bot, "DISCORD_TOKEN", "test-token")
+    monkeypatch.setattr(bot, "EV_API_KEY", "")
+    monkeypatch.setattr(bot, "configure_logging", Mock())
+    initialize = Mock()
+    monkeypatch.setattr(bot, "initialize_easyverein_client", initialize)
+
+    async def setup(client):
+        async with client:
+            client.tree.sync = AsyncMock()
+            client.tree.fetch_commands = AsyncMock(return_value=other_commands)
+            if other_commands:
+                with pytest.raises(discord.ClientException, match="weitere Befehle"):
+                    await client.setup_hook()
+                client.tree.sync.assert_not_awaited()
+                return
+            await client.setup_hook()
+            client.tree.sync.assert_awaited_once_with(guild=discord.Object(id=test_guild))
+            cog = client.get_cog("MatchResultsCog")
+            assert cog.settings.guild_id == test_guild
+            assert cog.settings.file_path.name == "club_test.sqlite"
+
+    monkeypatch.setattr(commands.Bot, "run", lambda client, token, **kwargs: asyncio.run(setup(client)))
+    bot.main(["--results-only"])
+    initialize.assert_not_called()
+
+    monkeypatch.setenv("RESULTS_TEST_GUILD_ID", str(GUILD_ID))
+    with pytest.raises(SystemExit, match="separaten Discord-Testserver"):
+        bot.main(["--results-only"])

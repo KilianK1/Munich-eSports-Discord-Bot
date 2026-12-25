@@ -1,0 +1,283 @@
+"""Configuration, validation and Discord rendering for match results."""
+
+import json
+import os
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+from itertools import groupby
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import discord
+
+from matches.models import Match, berlin_time
+from utils.scheduled import WEEKDAYS
+
+
+TEXT_FIELDS = {"gegner_team": ("opponent", 80), "liga": ("league", 80), "format": ("format", 24)}
+REQUIRED_TEXT = {"gegner_team", "liga"}
+GAME_LABELS = {"CS": "CS2", "VAL": "VALORANT", "LoL": "League of Legends", "RL": "Rocket League"}
+NO_MENTIONS = discord.AllowedMentions.none()
+MATCH_STYLES = {
+    "scheduled": ("Geplant", 0x3B72C4),
+    "completed": ("Ergebnis", 0x278454),
+    "cancelled": ("Abgesagt", 0x626B79),
+}
+CALENDAR_COLOUR = 0x3B72C4
+
+
+def discord_id(value: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", value) or int(value) >= 2**64:
+        raise ValueError("Discord-IDs müssen positive Ganzzahlen sein.")
+    return int(value)
+
+
+@dataclass(frozen=True)
+class ResultsSettings:
+    guild_id: int
+    output_channel_id: int
+    input_channels: dict[int, str]
+    file_path: Path
+    captain_role_id: int
+    manager_role_ids: frozenset[int] = frozenset()
+    teams_file: Path | None = None
+    game_icons: dict[str, str] | None = None
+
+    @classmethod
+    def from_env(cls, guild_id: int, file_path: Path, *, teams_file: Path | None = None) -> "ResultsSettings | None":
+        output = os.getenv("RESULTS_CHANNEL_ID", "").strip()
+        inputs = os.getenv("RESULTS_INPUT_CHANNELS", "").strip()
+        if not output and not inputs:
+            return None
+        if not output or not inputs:
+            raise ValueError("RESULTS_CHANNEL_ID und RESULTS_INPUT_CHANNELS müssen beide gesetzt sein.")
+        output_id = discord_id(output)
+        try:
+            channels = json.loads(inputs)
+        except ValueError as exc:
+            raise ValueError("RESULTS_INPUT_CHANNELS muss ein JSON-Objekt aus Kanal-IDs und Spielen sein.") from exc
+        if not isinstance(channels, dict) or not channels:
+            raise ValueError("RESULTS_INPUT_CHANNELS braucht mindestens einen Eingabekanal.")
+        parsed = {}
+        for key, game in channels.items():
+            if not isinstance(game, str) or not game.strip() or len(game.strip()) > 40 or len(game.splitlines()) != 1:
+                raise ValueError("Ein Spielname muss zwischen 1 und 40 Zeichen lang sein und in eine Zeile passen.")
+            parsed[discord_id(key)] = game.strip()
+        if output_id in parsed:
+            raise ValueError("Ausgabekanal und Eingabekanäle müssen verschieden sein.")
+        captain = discord_id(os.getenv("RESULTS_CAPTAIN_ROLE_ID", "").strip())
+        managers = frozenset(discord_id(value.strip()) for value in os.getenv("RESULTS_MANAGER_ROLE_IDS", "").split(",") if value.strip())
+        icons = json.loads(os.getenv("RESULTS_GAME_ICONS", "{}") or "{}")
+        if not isinstance(icons, dict) or any(
+            not isinstance(icon, str) or not 1 <= len(icon) <= 64 or any(char.isspace() for char in icon)
+            for icon in icons.values()
+        ):
+            raise ValueError("RESULTS_GAME_ICONS muss Spiele auf einzelne Emojis abbilden.")
+        return cls(guild_id, output_id, parsed, file_path, captain, managers, teams_file, icons)
+
+
+def match_url(value: str) -> str:
+    url = value.strip()
+    if not url or url == "-":
+        return ""
+    if len(url) <= 300 and not any(char.isspace() or char in "<>\\" for char in url):
+        try:
+            parts = urlsplit(url)
+            _ = parts.port
+            if parts.scheme in {"http", "https"} and parts.hostname and parts.username is None:
+                return url
+        except ValueError:
+            pass
+    raise ValueError("Links müssen gültige HTTP- oder HTTPS-Adressen sein und dürfen 300 Zeichen nicht überschreiten.")
+
+
+def match_fields(
+    previous: Match | None,
+    *,
+    datum: str | None = None,
+    uhrzeit: str | None = None,
+    stream_link: str | None = None,
+    match_link: str | None = None,
+    **texts: str | None,
+) -> dict:
+    """Apply supplied fields to a match, keeping omitted fields on edits."""
+    fields = {}
+    for key, value in texts.items():
+        if value is None:
+            continue
+        text = " ".join(value.split())
+        if key in REQUIRED_TEXT and not text:
+            raise ValueError(f"{key} darf nicht leer sein.")
+        field, limit = TEXT_FIELDS[key]
+        if len(text) > limit:
+            raise ValueError(f"{key} darf höchstens {limit} Zeichen enthalten.")
+        fields[field] = "" if key not in REQUIRED_TEXT and text == "-" else text
+
+    for key, url in (("stream_url", stream_link), ("match_page_url", match_link)):
+        if url is not None:
+            fields[key] = match_url(url)
+
+    if previous is None and (datum is None or uhrzeit is None):
+        raise ValueError("Gib Datum und Uhrzeit für das Match an.")
+    if datum is not None or uhrzeit is not None:
+        day = parse_match_date(datum.strip()) if datum is not None else previous.local_start.date()
+        clock = parse_match_time(uhrzeit.strip()) if uhrzeit is not None else previous.local_start.time()
+        fields["scheduled_at"] = berlin_time(datetime.combine(day, clock))
+    return fields
+
+
+def parse_match_date(value: str) -> date:
+    try:
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            return date.fromisoformat(value)
+        if re.fullmatch(r"[0-9]{1,2}\.[0-9]{1,2}\.([0-9]{2}|[0-9]{4})", value):
+            day, month, year = value.split(".")
+            return date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day))
+    except ValueError:
+        pass
+    raise ValueError("Bitte gib ein gültiges Datum als TT.MM.JJJJ, TT.MM.JJ oder JJJJ-MM-TT an.")
+
+
+def parse_match_time(value: str) -> time:
+    if not re.fullmatch(r"[0-9]{1,2}:[0-9]{2}", value):
+        raise ValueError("Bitte gib die Uhrzeit als HH:MM an.")
+    try:
+        return datetime.strptime(value, "%H:%M").time()
+    except ValueError as exc:
+        raise ValueError("Bitte gib eine Uhrzeit zwischen 00:00 und 23:59 an.") from exc
+
+
+def parse_week(value: str) -> str:
+    match = re.fullmatch(r"([0-9]{4})-W([0-9]{2})", value.strip().upper())
+    if match:
+        year, week = map(int, match.groups())
+        try:
+            date.fromisocalendar(year, week, 1)
+        except ValueError:
+            pass
+        else:
+            return f"{year:04d}-W{week:02d}"
+    raise ValueError("Bitte gib eine gültige Kalenderwoche an, zum Beispiel 2027-W01.")
+
+
+def display_game(match: Match) -> str:
+    return f"{match.game_icon} {GAME_LABELS.get(match.game, match.game)}".strip()
+
+
+def team_pair(match: Match, name_limit: int | None = None, *, show_result: bool = False) -> str:
+    own, opponent = (discord.utils.escape_markdown(name[:name_limit]) for name in (match.team_display_name, match.opponent))
+    if show_result and match.status == "completed" and match.score_text:
+        return f"{own} **{discord.utils.escape_markdown(match.score_text)}** {opponent}"
+    return f"{own} – {opponent}"
+
+
+def match_details(match: Match) -> str:
+    escape = discord.utils.escape_markdown
+    details = [escape(match.league)]
+    if match.format:
+        details.append(escape(match.format))
+    for label, url in (("Stream", match.stream_url), ("Matchseite", match.match_page_url)):
+        if url:
+            target = url.replace("(", "%28").replace(")", "%29")
+            details.append(f"[{label}]({target})")
+    return " · ".join(details)
+
+
+def match_block(match: Match) -> str:
+    status, _ = MATCH_STYLES[match.status]
+    game = discord.utils.escape_markdown(display_game(match))
+    return (
+        f"**{match.local_start:%H:%M} Uhr** · {game} · {status}\n"
+        f"{team_pair(match, show_result=True)}\n{match_details(match)}"
+    )
+
+
+def page_marker(key: str, index: int) -> str:
+    kind, identifier = key.split(":", 1)
+    if kind == "match":
+        return f"-# Ergebnis-ID: `{identifier}`"
+    if kind == "focus":
+        return "-# Matchkalender · Live und demnächst"
+    return f"-# Wochenübersicht {identifier} · Seite {index + 1}"
+
+
+@dataclass(frozen=True)
+class PublicationPage:
+    content: str
+    embeds: tuple[discord.Embed, ...] = ()
+
+    def message_options(self) -> dict:
+        return {"content": self.content, "embeds": list(self.embeds), "allowed_mentions": NO_MENTIONS}
+
+
+def match_page(match: Match) -> PublicationPage:
+    status, colour = MATCH_STYLES[match.status]
+    start = match.local_start
+    description = (
+        f"{team_pair(match, show_result=True)}\n\n"
+        f"{WEEKDAYS[start.weekday()]}, {start:%d.%m.%Y} · **{start:%H:%M} Uhr**\n"
+        f"{match_details(match)}"
+    )
+    embed = discord.Embed(title=f"{display_game(match)} · {status}", description=description, colour=colour)
+    return PublicationPage(page_marker(f"match:{match.id}", 0), (embed,))
+
+
+def discord_length(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
+    year, number = week.split("-W")
+    first = date.fromisocalendar(int(year), int(number), 1)
+    last = first + timedelta(days=min(6, (date.max - first).days))
+    heading = f"## Matchkalender · KW {number}/{year}\n{first:%d.%m.} – {last:%d.%m.%Y} · Deutsche Ortszeit"
+    key = f"week:{week}"
+    embeds = []
+    for day, entries in groupby(matches, key=lambda match: match.local_start.date()):
+        label = f"{WEEKDAYS[day.weekday()]}, {day:%d.%m.}"
+        body = ""
+        for match in entries:
+            block = match_block(match)
+            if body and discord_length(body + "\n\n" + block) > 4096:
+                embeds.append(discord.Embed(title=label, description=body, colour=CALENDAR_COLOUR))
+                body = ""
+            body = f"{body}\n\n{block}" if body else block
+        embeds.append(discord.Embed(title=label, description=body, colour=CALENDAR_COLOUR))
+
+    pages = []
+    batch = []
+    size = 0
+    for embed in embeds:
+        length = discord_length(embed.title + embed.description)
+        if len(batch) == 10 or size + length > 6000:
+            pages.append(PublicationPage(heading + "\n\n" + page_marker(key, len(pages)), tuple(batch)))
+            batch, size = [], 0
+        batch.append(embed)
+        size += length
+    if batch:
+        pages.append(PublicationPage(heading + "\n\n" + page_marker(key, len(pages)), tuple(batch)))
+    return pages
+
+
+def focus_page(matches: list[Match], now: datetime) -> PublicationPage | None:
+    groups = {"live": [], "scheduled": [], "awaiting_result": []}
+    horizon = now.astimezone(timezone.utc) + timedelta(hours=24)
+    for match in matches:
+        status = match.status_at(now)
+        if status in groups and (status != "scheduled" or match.scheduled_at <= horizon):
+            groups[status].append(match)
+
+    embed = discord.Embed(title="Live und demnächst", colour=CALENDAR_COLOUR)
+    for status, label in (("live", "Voraussichtlich live"), ("scheduled", "Demnächst"), ("awaiting_result", "Ergebnis offen")):
+        matches = groups[status]
+        if not matches:
+            continue
+        lines = []
+        for match in matches[:2]:
+            game = discord.utils.escape_markdown(display_game(match))
+            lines.append(f"**{match.local_start:%d.%m. · %H:%M Uhr}** · {game}\n{team_pair(match, name_limit=45)} · #{match.id}")
+        if len(matches) > 2:
+            lines.append(f"Weitere Matches: {len(matches) - 2}")
+        embed.add_field(name=label, value="\n\n".join(lines), inline=False)
+    return PublicationPage(page_marker("focus:calendar", 0), (embed,)) if embed.fields else None
