@@ -3,8 +3,7 @@
 ## Für Captains
 
 - Öffne den Eingabekanal deiner Abteilung und verwende `/match add`. Bei einer passenden Teamrolle erkennt der Bot dein Team automatisch. Wenn du mehreren Teams angehörst, wähle das Team im Feld `mein_team`.
-- Mit `/match add-form` kannst du Gegner, Wettbewerb, Datum und Uhrzeit aus Vorschlägen wählen. Öffne danach das vorausgefüllte Formular. Für eigene Angaben kannst du die Auswahl überspringen oder Werte im Formular ändern. Wähle bei mehreren passenden Teams zuerst `mein_team` im Befehl aus.
-- Gib Gegner, Datum, Uhrzeit und Liga oder Turnier an. Die Felder zeigen Vorschläge. Neue Wettbewerbe und Gegner kannst du direkt eintragen. Stream, Matchseite und Serienformat sind optional. Die Links erscheinen öffentlich im Kalender.
+- Wähle Gegner, Liga oder Turnier, Datum und Uhrzeit aus den Vorschlägen. Öffne danach das vorausgefüllte Formular. Für eigene Angaben kannst du die Auswahl überspringen oder Werte im Formular ändern. Stream, Matchseite und Serienformat sind optional. Die Links erscheinen öffentlich im Kalender.
 - Beim Datum kannst du direkt `morgen`, `heute` oder `übermorgen` tippen. Bei der Uhrzeit geht `20:30` genauso wie `2030` oder `20.30`.
 - Nach `/match add` erscheint ein Matchpost im Eingabekanal mit „Bearbeiten“, „Absagen“ und „Ergebnis eintragen“. Die Buttons funktionieren auch nach einem Discord- oder Bot-Neustart. Eine Absage bestätigst du privat. Ab Spielbeginn kannst du die Punktzahl deines Teams und die des Gegners getrennt eintragen.
 - Im Formular kommen die öffentlichen Links in ein gemeinsames Feld. Die erste Zeile ist für den Stream, die zweite für die Matchseite. Mit `-` lässt du einen Link aus oder entfernst ihn.

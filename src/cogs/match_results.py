@@ -242,27 +242,9 @@ class MatchResultsCog(commands.Cog):
             allowed_mentions=NO_MENTIONS,
         )
 
-    @match_group.command(name="add", description="Trägt ein Match in den Kalender ein")
-    @app_commands.describe(
-        datum="Tag wählen oder z. B. morgen eingeben", uhrzeit="Uhrzeit wählen oder z. B. 20:30 oder 2030 eingeben",
-        liga="Liga oder Turnier auswählen oder einen neuen Namen eingeben",
-        gegner_team="Gegner aus früheren Matches oder neuer Name",
-        mein_team="Bei genau einem Team automatisch, sonst Team auswählen",
-        format=FORMAT_DESCRIPTION,
-        stream_link="Öffentlicher Link zum Stream", match_link="Öffentlicher Link zur Matchseite",
-    )
-    async def result_add(
-        self, interaction: discord.Interaction, gegner_team: str, datum: str, uhrzeit: str,
-        liga: str, mein_team: str | None = None, format: str = "", stream_link: str = "", match_link: str = "",
-    ) -> None:
-        await self._change(interaction, None, dict(
-            mein_team=mein_team, gegner_team=gegner_team, datum=datum, uhrzeit=uhrzeit,
-            liga=liga, format=format, stream_link=stream_link, match_link=match_link,
-        ), action="add")
-
-    @match_group.command(name="add-form", description="Öffnet Vorschläge und das Formular für ein neues Match")
+    @match_group.command(name="add", description="Öffnet Vorschläge und das Formular für ein neues Match")
     @app_commands.describe(mein_team="Bei genau einem Team automatisch, sonst Team auswählen")
-    async def result_add_form(self, interaction: discord.Interaction, mein_team: str | None = None) -> None:
+    async def result_add(self, interaction: discord.Interaction, mein_team: str | None = None) -> None:
         game = self._input_game(interaction)
         if game is None:
             await interaction.response.send_message(self._input_channel_hint(interaction), ephemeral=True)
@@ -288,7 +270,6 @@ class MatchResultsCog(commands.Cog):
         )
 
     @result_add.autocomplete("mein_team")
-    @result_add_form.autocomplete("mein_team")
     async def team_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         game = self._input_game(interaction)
         if game is None:
@@ -521,19 +502,16 @@ class MatchResultsCog(commands.Cog):
             return []
         return string_choices((name, name) for name in names)
 
-    @result_add.autocomplete("liga")
     @result_edit.autocomplete("liga")
     @admin_edit.autocomplete("liga")
     async def league_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         return self._history_choices(interaction, current, "league")
 
-    @result_add.autocomplete("gegner_team")
     @result_edit.autocomplete("gegner_team")
     @admin_edit.autocomplete("gegner_team")
     async def opponent_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         return self._history_choices(interaction, current, "opponent")
 
-    @result_add.autocomplete("datum")
     @result_edit.autocomplete("datum")
     @admin_edit.autocomplete("datum")
     async def date_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
@@ -545,7 +523,6 @@ class MatchResultsCog(commands.Cog):
             current,
         )
 
-    @result_add.autocomplete("uhrzeit")
     @result_edit.autocomplete("uhrzeit")
     @admin_edit.autocomplete("uhrzeit")
     async def time_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
@@ -560,7 +537,6 @@ class MatchResultsCog(commands.Cog):
             matches.insert(0, parse_match_time(current).strftime("%H:%M"))
         return string_choices((time, time) for time in dict.fromkeys(matches))
 
-    @result_add.autocomplete("format")
     @result_edit.autocomplete("format")
     @admin_edit.autocomplete("format")
     async def format_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:

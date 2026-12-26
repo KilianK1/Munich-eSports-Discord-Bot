@@ -125,8 +125,8 @@ def results(tmp_path, monkeypatch):
 
     async def add(ctx=None, *, publish=True, **options):
         ctx = ctx or interaction()
-        fields = dict(gegner_team="Gegner", datum="31.12.2026", uhrzeit="19:00", liga="Winterliga")
-        await cog.result_add.callback(cog, ctx, **(fields | options))
+        fields = dict(gegner_team="Gegner", datum="31.12.2026", uhrzeit="19:00", liga="Winterliga", mein_team=None, format="")
+        await cog._change(ctx, None, fields | options, action="add")
         if ctx.edit_original_response.await_count and "angelegt" in reply(ctx):
             ctx.match_id = reply(ctx).split("`")[1]
             if publish:
@@ -387,12 +387,12 @@ def test_add_form_infers_team_and_uses_match_publication(results):
     async def run():
         cog = results.cog
         for denied in (results.interaction(channel_id=20), results.interaction(roles=[TEAM])):
-            await cog.result_add_form.callback(cog, denied)
+            await cog.result_add.callback(cog, denied)
             denial = denied.response.send_message.await_args.kwargs
             assert denial["ephemeral"] and "view" not in denial
 
         ctx = results.interaction()
-        await cog.result_add_form.callback(cog, ctx)
+        await cog.result_add.callback(cog, ctx)
         response = ctx.response.send_message.await_args.kwargs
         assert response["ephemeral"]
         view = response["view"]
@@ -431,9 +431,9 @@ def test_add_form_prefills_suggestions_for_selected_team(results):
         await results.add(publish=False, gegner_team="Bekannter Gegner", liga="Winterliga")
         cog.store.save_team("52", dict(department="VAL", name="Academy", role=52, texts=[82], voice=72))
         ctx = results.interaction(roles=[CAPTAIN, TEAM, 52])
-        await cog.result_add_form.callback(cog, ctx)
+        await cog.result_add.callback(cog, ctx)
         assert "Vorschlagsliste" in ctx.response.send_message.await_args.args[0]
-        await cog.result_add_form.callback(cog, ctx, mein_team="52")
+        await cog.result_add.callback(cog, ctx, mein_team="52")
         view = ctx.response.send_message.await_args.kwargs["view"]
         assert not await view.interaction_check(results.interaction(user_id=82))
         selects = {item.field: item for item in view.children if isinstance(item, discord.ui.Select)}
@@ -940,11 +940,10 @@ def test_results_extension_registers_guild_commands_only_when_configured(monkeyp
             registered = client.tree.get_commands(guild=discord.Object(id=GUILD_ID))
             assert {command.name for command in registered} == {"match", "match-calendar"}
             group = next(command for command in registered if command.name == "match")
-            add = group.get_command("add")
-            assert {option.name for option in add.parameters if option.autocomplete} == {"mein_team", "gegner_team", "liga", "datum", "uhrzeit", "format"}
-            option, = group.get_command("add-form").parameters
+            assert group.get_command("add-form") is None
+            option, = group.get_command("add").parameters
             assert option.name == "mein_team" and option.autocomplete and not option.required
-            for name in ("add", "edit", "admin-edit"):
+            for name in ("edit", "admin-edit"):
                 assert "BO3" in group.get_command(name).get_parameter("format").description
             assert group.get_command("result").get_parameter("ergebnis_id").autocomplete
             assert not client.tree.get_commands()
