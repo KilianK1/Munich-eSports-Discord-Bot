@@ -183,14 +183,15 @@ def match_links(match: Match) -> list[str]:
 def match_block(match: Match) -> str:
     escape = discord.utils.escape_markdown
     game = match.game_icon or escape(display_game(match))
-    format_label = f" · {escape(match.format)}" if match.format else ""
     timing = [f"⏰ {match.local_start:%H:%M}"]
+    if match.format:
+        timing.append(escape(match.format))
     if match.status == "cancelled":
         timing.append("**Abgesagt**")
     timing.extend(match_links(match))
     return "\n".join((
         f"{game} · {escape(match.league)}",
-        f"⚔️ **{team_pair(match, show_result=True)}**{format_label}",
+        f"⚔️ **{team_pair(match, show_result=True)}**",
         " · ".join(timing),
     ))
 
@@ -245,7 +246,7 @@ def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
     previous_day = None
     for match in matches:
         day = match.local_start.date()
-        label = f"**{WEEKDAYS[day.weekday()]}, {day:%d.%m.}**\n\n"
+        label = f"### {WEEKDAYS[day.weekday()]}, {day:%d.%m.}\n\n"
         block = match_block(match)
         section = block if day == previous_day else label + block
         description = f"{body}\n\n{section}" if body else section

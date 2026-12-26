@@ -154,8 +154,8 @@ def test_result_lifecycle_moves_week_and_preserves_fields(results):
         assert "[Stream](https://example.com/stream%282%29)" in content(results.input)
         week_card, = results.output.messages[old_post].embeds
         assert week_card.description.startswith(
-            "**Donnerstag, 31.12.**\n\nVALORANT · Winterliga\n"
-            "⚔️ **München – Gegner** · BO3\n⏰ 19:00 · [Stream]"
+            "### Donnerstag, 31.12.\n\nVALORANT · Winterliga\n"
+            "⚔️ **München – Gegner**\n⏰ 19:00 · BO3 · [Stream]"
         )
 
         edit = results.interaction()
@@ -167,7 +167,7 @@ def test_result_lifecycle_moves_week_and_preserves_fields(results):
         assert "20:30 Uhr" in content(results.input)
         assert "2:1" in content(results.output)
         assert results.input.messages[input_post].embeds[0].description.startswith("**München 2:1 Gegner**")
-        assert "VALORANT · Winterliga\n⚔️ **München 2:1 Gegner** · BO3\n⏰ 20:30" in (
+        assert "VALORANT · Winterliga\n⚔️ **München 2:1 Gegner**\n⏰ 20:30 · BO3" in (
             results.output.messages[old_post].embeds[0].description
         )
 
@@ -333,7 +333,7 @@ def test_parallel_adds_are_sorted_and_weekly_pages_shrink(results):
         assert len(pages) > 1
         assert all(len(page.embeds) == 1 for page in pages)
         assert all(len(page.embeds[0].description.encode("utf-16-le")) // 2 <= 4096 for page in pages)
-        assert all(page.embeds[0].description.startswith("**Donnerstag, 31.12.**") for page in pages)
+        assert all(page.embeds[0].description.startswith("### Donnerstag, 31.12.") for page in pages)
         for hour in range(9):
             assert content(results.output).index(f"Team {hour:02d}") < content(results.output).index(f"Team {hour + 1:02d}")
 
@@ -423,8 +423,8 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
 
         week_post = results.cog.store.post("week:2026-W52")["pages"][0]
         week_card, = results.output.messages[week_post["message_id"]].embeds
-        assert "**Freitag, 25.12.**" in week_card.description
-        assert f"**Samstag, 26.12.**\n\n{icon} · Winterliga\n⚔️ **München – Anderes Team**" in week_card.description
+        assert "### Freitag, 25.12." in week_card.description
+        assert f"### Samstag, 26.12.\n\n{icon} · Winterliga\n⚔️ **München – Anderes Team**" in week_card.description
         assert f"{icon} · Winterliga\n⚔️ **München – Live Team**\n⏰ 16:30" in week_card.description
 
         focus_page = results.cog.store.post("focus:calendar")["pages"][0]
