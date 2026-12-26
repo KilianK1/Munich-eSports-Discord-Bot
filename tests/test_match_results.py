@@ -252,12 +252,17 @@ def test_match_setup_suggests_recent_competitions_and_accepts_new_names(results)
         assert [choice.value for choice in await results.cog.league_autocomplete(ctx, "bö")] == ["Bö Cup"]
         assert [choice.value for choice in await results.cog.opponent_autocomplete(ctx, "stadt")] == ["Stadt Süd", "Stadt Nord"]
         assert not await results.cog.league_autocomplete(ctx, "rocket")
-        assert (await results.cog.date_autocomplete(ctx, "morgen"))[0].value == "2026-12-26"
+        tomorrow = (await results.cog.date_autocomplete(ctx, "morgen"))[0]
+        assert (tomorrow.name, tomorrow.value) == ("Morgen · Samstag · 26.12.2026", "2026-12-26")
         assert [choice.value for choice in await results.cog.time_autocomplete(ctx, "7:")] == ["07:00", "07:15", "07:30", "07:45"]
+        assert [choice.value for choice in await results.cog.time_autocomplete(ctx, "20.40")] == ["20:40"]
+        assert [choice.value for choice in await results.cog.time_autocomplete(ctx, "2030")] == ["20:30"]
         assert [choice.value for choice in await results.cog.format_autocomplete(ctx, "3")] == ["BO3"]
 
-        new = await results.add(publish=False, liga="Neues Turnier")
-        assert results.cog.store.get_match(int(new.match_id)).league == "Neues Turnier"
+        new = await results.add(publish=False, liga="Neues Turnier", datum="Übermorgen", uhrzeit="2030")
+        match = results.cog.store.get_match(int(new.match_id))
+        assert match.league == "Neues Turnier"
+        assert match.local_start.strftime("%Y-%m-%d %H:%M") == "2026-12-27 20:30"
         staff_edit = results.interaction(channel_id=20, roles=[STAFF_ROLE_ID], command="admin-edit", ergebnis_id=own.match_id)
         assert [choice.value for choice in await results.cog.league_autocomplete(staff_edit, "bö")] == ["Bö Cup"]
         assert results.cog.store.get_match(int(older.match_id)).league == "BÖ Cup"

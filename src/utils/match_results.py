@@ -17,6 +17,7 @@ from utils.scheduled import WEEKDAYS
 TEXT_FIELDS = {"gegner_team": ("opponent", 80), "liga": ("league", 80), "format": ("format", 24)}
 REQUIRED_TEXT = {"gegner_team", "liga"}
 GAME_LABELS = {"CS": "CS2", "VAL": "VALORANT", "LoL": "League of Legends", "RL": "Rocket League"}
+MATCH_DAY_PRESETS = {"Heute": 0, "Morgen": 1, "Übermorgen": 2, "Gestern": -1}
 NO_MENTIONS = discord.AllowedMentions.none()
 MATCH_STYLES = {
     "scheduled": ("Geplant", 0x3B72C4),
@@ -94,6 +95,7 @@ def match_url(value: str) -> str:
 def match_fields(
     previous: Match | None,
     *,
+    today: date,
     datum: str | None = None,
     uhrzeit: str | None = None,
     stream_link: str | None = None,
@@ -120,13 +122,16 @@ def match_fields(
     if previous is None and (datum is None or uhrzeit is None):
         raise ValueError("Gib Datum und Uhrzeit für das Match an.")
     if datum is not None or uhrzeit is not None:
-        day = parse_match_date(datum.strip()) if datum is not None else previous.local_start.date()
+        day = parse_match_date(datum.strip(), today) if datum is not None else previous.local_start.date()
         clock = parse_match_time(uhrzeit.strip()) if uhrzeit is not None else previous.local_start.time()
         fields["scheduled_at"] = berlin_time(datetime.combine(day, clock))
     return fields
 
 
-def parse_match_date(value: str) -> date:
+def parse_match_date(value: str, today: date) -> date:
+    offset = MATCH_DAY_PRESETS.get(value.capitalize())
+    if offset is not None:
+        return today + timedelta(days=offset)
     try:
         if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
             return date.fromisoformat(value)
@@ -135,14 +140,16 @@ def parse_match_date(value: str) -> date:
             return date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day))
     except ValueError:
         pass
-    raise ValueError("Bitte gib ein gültiges Datum als TT.MM.JJJJ, TT.MM.JJ oder JJJJ-MM-TT an.")
+    raise ValueError("Wähle einen Tag aus der Liste oder gib ein Datum wie 27.12.2026 ein.")
 
 
 def parse_match_time(value: str) -> time:
-    if not re.fullmatch(r"[0-9]{1,2}:[0-9]{2}", value):
-        raise ValueError("Bitte gib die Uhrzeit als HH:MM an.")
+    match = re.fullmatch(r"([0-9]{1,2})(?:[:.]?([0-9]{2}))?", value)
+    if match is None:
+        raise ValueError("Wähle eine Uhrzeit aus der Liste oder gib zum Beispiel 20:30 oder 2030 ein.")
+    hours, minutes = match.groups()
     try:
-        return datetime.strptime(value, "%H:%M").time()
+        return time(int(hours), int(minutes or "0"))
     except ValueError as exc:
         raise ValueError("Bitte gib eine Uhrzeit zwischen 00:00 und 23:59 an.") from exc
 

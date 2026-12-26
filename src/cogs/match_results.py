@@ -19,7 +19,8 @@ from matches.storage import MatchNotFound, MatchStore
 from utils.choices import string_choices
 from utils.match_publication import SYNC_ERRORS, DiscordCalendar
 from utils.match_results import (
-    NO_MENTIONS, ResultsSettings, discord_id, display_game, match_fields, parse_week, team_pair,
+    MATCH_DAY_PRESETS, NO_MENTIONS, ResultsSettings, discord_id, display_game, match_fields,
+    parse_match_time, parse_week, team_pair,
 )
 from utils.scheduled import member_has_any_role, weekday_name
 
@@ -170,7 +171,7 @@ class MatchResultsCog(commands.Cog):
                         id=None, game=game, created_by=interaction.user.id, owner_id=interaction.user.id,
                         channel_id=interaction.channel_id, team_display_name="", team_role_id=team_role,
                         game_icon=(self.settings.game_icons or {}).get(game, ""),
-                        **match_fields(None, **fields),
+                        **match_fields(None, today=now.date(), **fields),
                     )
                 if old is None or (not admin_action and old.channel_id != interaction.channel_id):
                     raise ValueError("In diesem Kanal gibt es kein Ergebnis mit dieser ID.")
@@ -188,7 +189,7 @@ class MatchResultsCog(commands.Cog):
                     if not new_owner or not self._is_team_captain(new_owner, old.team_role_id):
                         raise ValueError("Das Mitglied braucht die Captain-Rolle und die Teamrolle dieses Matches.")
                     return replace(old, owner_id=new_owner.id)
-                changes = match_fields(old, **fields)
+                changes = match_fields(old, today=now.date(), **fields)
                 if score is not None:
                     if old.status == "cancelled":
                         raise ValueError("Ein abgesagtes Match kann kein Ergebnis erhalten.")
@@ -234,7 +235,7 @@ class MatchResultsCog(commands.Cog):
 
     @match_group.command(name="add", description="Trägt ein Match in den Kalender ein")
     @app_commands.describe(
-        datum="Tag auswählen oder Datum eingeben", uhrzeit="Uhrzeit wählen oder HH:MM eingeben",
+        datum="Tag wählen oder z. B. morgen eingeben", uhrzeit="Uhrzeit wählen oder z. B. 20:30 oder 2030 eingeben",
         liga="Liga oder Turnier auswählen oder einen neuen Namen eingeben",
         gegner_team="Gegner aus früheren Matches oder neuer Name",
         mein_team="Bei genau einem Team automatisch, sonst Team auswählen",
@@ -419,21 +420,27 @@ class MatchResultsCog(commands.Cog):
     @admin_edit.autocomplete("datum")
     async def date_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         today = datetime.now(BERLIN).date()
-        days = [today + timedelta(days=offset) for offset in (0, 1, -1, *range(2, 14))]
-        labels = {today - timedelta(days=1): "Gestern", today: "Heute", today + timedelta(days=1): "Morgen"}
-        return string_choices(((f"{labels.get(day, weekday_name(day))} · {day:%d.%m.%Y}", day.isoformat()) for day in days), current)
+        days = {today + timedelta(days=offset): f"{label} · " for label, offset in MATCH_DAY_PRESETS.items()}
+        days.update((today + timedelta(days=offset), "") for offset in range(3, 14))
+        return string_choices(
+            ((f"{label}{weekday_name(day)} · {day:%d.%m.%Y}", day.isoformat()) for day, label in days.items()),
+            current,
+        )
 
     @result_add.autocomplete("uhrzeit")
     @result_edit.autocomplete("uhrzeit")
     @admin_edit.autocomplete("uhrzeit")
     async def time_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
-        current = current.strip()
+        current = current.strip().replace(".", ":")
         hour_text, separator, minutes = current.partition(":")
         if separator and hour_text.isdigit():
             current = f"{hour_text.zfill(2)}:{minutes}"
         minute_options = (0, 15, 30, 45) if current else (0, 30)
         times = (f"{hour:02d}:{minute:02d}" for hour in (*range(18, 24), *range(18)) for minute in minute_options)
-        return string_choices((time, time) for time in times if time.startswith(current) or time.lstrip("0").startswith(current))
+        matches = [time for time in times if time.startswith(current) or time.lstrip("0").startswith(current)]
+        with suppress(ValueError):
+            matches.insert(0, parse_match_time(current).strftime("%H:%M"))
+        return string_choices((time, time) for time in dict.fromkeys(matches))
 
     @result_add.autocomplete("format")
     @result_edit.autocomplete("format")

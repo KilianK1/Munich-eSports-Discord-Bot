@@ -4,6 +4,7 @@
 
 - Öffne den Eingabekanal deiner Abteilung und verwende `/match add`. Bei einer passenden Teamrolle erkennt der Bot dein Team automatisch. Wenn du mehreren Teams angehörst, wähle das Team im Feld `mein_team`.
 - Gib Gegner, Datum, Uhrzeit und Liga oder Turnier an. Die Felder zeigen Vorschläge. Neue Wettbewerbe und Gegner kannst du direkt eintragen. Stream, Matchseite und Serienformat sind optional. Die Links erscheinen öffentlich im Kalender.
+- Beim Datum kannst du direkt `morgen`, `heute` oder `übermorgen` tippen. Bei der Uhrzeit geht `20:30` genauso wie `2030` oder `20.30`.
 - Öffne `/match list`, um deine offenen Matches zu sehen. Ab Spielbeginn kannst du das Ergebnis über „Ergebnis eintragen“ oder `/match result` melden. Gib die Punktzahl deines Teams und die des Gegners getrennt ein.
 - Über `/match edit` und `/match cancel` änderst du einen Termin oder sagst ihn ab. Mit `-` entfernst du einen optionalen Link oder das Format. Ausgelassene Felder behalten ihren Wert.
 
