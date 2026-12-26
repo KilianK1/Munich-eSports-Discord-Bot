@@ -174,17 +174,25 @@ class MatchStore(ClubStore):
         with self.session(write=True) as db:
             self._enqueue(db, keys)
 
-    def refresh_calendar_display(self, icons: dict[str, str], live_weeks: dict[str, str]) -> None:
+    def refresh_calendar_display(
+        self, icons: dict[str, str], live_weeks: dict[str, str], started_ids: set[str], version: str,
+    ) -> None:
         with self.session(write=True) as db:
             keys = set()
             icon_snapshot = json.dumps(icons, sort_keys=True)
-            if self._meta(db, "game_icons") != icon_snapshot:
+            if self._meta(db, "game_icons") != icon_snapshot or self._meta(db, "display_version") != version:
                 keys.update(row[0] for row in db.execute("SELECT key FROM discord_posts"))
                 self._set_meta(db, "game_icons", icon_snapshot)
+                self._set_meta(db, "display_version", version)
             previous_live = json.loads(self._meta(db, "live_weeks") or "{}")
             if previous_live != live_weeks:
+                keys.update(f"match:{match_id}" for match_id in previous_live.keys() ^ live_weeks.keys())
                 keys.update(f"week:{week}" for week in {*previous_live.values(), *live_weeks.values()})
                 self._set_meta(db, "live_weeks", json.dumps(live_weeks))
+            previous_started = set(json.loads(self._meta(db, "started_matches") or "[]"))
+            if previous_started != started_ids:
+                keys.update(f"match:{match_id}" for match_id in previous_started ^ started_ids)
+                self._set_meta(db, "started_matches", json.dumps(sorted(started_ids)))
             self._enqueue(db, keys)
 
     def request_calendar(self, actor_id: int, week: str | None) -> None:

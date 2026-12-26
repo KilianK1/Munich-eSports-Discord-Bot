@@ -1,12 +1,13 @@
-"""Private Discord controls for a captain's matches."""
+"""Match post controls, private confirmation and match list."""
 
 from datetime import datetime
+from re import Match as RegexMatch
 from typing import TYPE_CHECKING
 
 import discord
 
 from matches.models import Match
-from utils.match_results import display_game, team_pair
+from utils.match_results import LIVE_LABEL, display_game, team_pair
 
 if TYPE_CHECKING:
     from cogs.match_results import MatchResultsCog
@@ -25,43 +26,49 @@ class CaptainView(discord.ui.View):
         return False
 
 
-class MatchActionsView(CaptainView):
-    def __init__(self, cog: "MatchResultsCog", author_id: int, match: Match, now: datetime):
+class MatchAction(discord.ui.DynamicItem[discord.ui.Button], template=r"match:(?P<id>[1-9][0-9]{0,18}):(?P<action>edit|cancel|result)"):
+    def __init__(self, match_id: int, action: str, button: discord.ui.Button):
+        super().__init__(button)
+        self.match_id = match_id
+        self.action = action
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: RegexMatch[str]):
+        return cls(int(match["id"]), match["action"], item)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        cog = interaction.client.get_cog("MatchResultsCog")
+        if cog is None:
+            await interaction.response.send_message("Die Matchverwaltung ist gerade nicht verfügbar.", ephemeral=True)
+            return
+        await cog.open_match_action(interaction, self.match_id, self.action)
+
+
+def match_actions(match: Match, now: datetime) -> discord.ui.View | None:
+    if match.status != "scheduled":
+        return None
+    view = discord.ui.View(timeout=None)
+    for action, label, style in (
+        ("edit", "Bearbeiten", discord.ButtonStyle.secondary),
+        ("cancel", "Absagen", discord.ButtonStyle.danger),
+        ("result", "Ergebnis eintragen", discord.ButtonStyle.primary),
+    ):
+        button = discord.ui.Button(label=label, style=style, custom_id=f"match:{match.id}:{action}",
+                                   disabled=action == "result" and match.scheduled_at > now)
+        view.add_item(MatchAction(match.id, action, button))
+    return view
+
+
+class CancelMatchView(CaptainView):
+    def __init__(self, cog: "MatchResultsCog", author_id: int, match: Match):
         super().__init__(cog, author_id)
         self.match = match
-        self.confirming_cancel = False
-        closed = match.status != "scheduled"
-        self.edit.disabled = self.cancel.disabled = closed
-        self.result.disabled = closed or match.scheduled_at > now
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if not await super().interaction_check(interaction):
-            return False
-        if (self.cog._input_game(interaction) == self.match.game
-                and interaction.channel_id == self.match.channel_id
-                and self.cog._is_team_captain(interaction.user, self.match.team_role_id)):
-            return True
-        await interaction.response.send_message("Dir fehlt der Zugriff auf dieses Match.", ephemeral=True)
-        return False
-
-    @discord.ui.button(label="Bearbeiten")
-    async def edit(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.send_modal(MatchEditModal(self.cog, self.match))
-
-    @discord.ui.button(label="Absagen", style=discord.ButtonStyle.danger)
-    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if not self.confirming_cancel:
-            self.confirming_cancel = True
-            button.label = "Absage bestätigen"
-            await interaction.response.edit_message(view=self)
-            return
+    @discord.ui.button(label="Absage bestätigen", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.cog._change(
             interaction, str(self.match.id), action="cancel", expected_update=self.match.updated_at,
         )
-
-    @discord.ui.button(label="Ergebnis eintragen", style=discord.ButtonStyle.primary)
-    async def result(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.send_modal(MatchResultModal(self.cog, self.match))
 
 
 class MatchListView(CaptainView):
@@ -72,34 +79,27 @@ class MatchListView(CaptainView):
         self.matches = matches
         self.pages = (len(matches) + self.PAGE_SIZE - 1) // self.PAGE_SIZE
         self.page = min(page, self.pages)
-        if self.pages == 1:
-            self.remove_item(self.previous)
-            self.remove_item(self.next_page)
 
     def render(self, now: datetime) -> discord.Embed:
         start = (self.page - 1) * self.PAGE_SIZE
         matches = self.matches[start:start + self.PAGE_SIZE]
-        self.select.options = [
-            discord.SelectOption(label=f"#{match.id} · {match.local_start:%d.%m. %H:%M} · {match.opponent}"[:100], value=str(match.id))
-            for match in matches
-        ]
         self.previous.disabled = self.page == 1
         self.next_page.disabled = self.page == self.pages
-        labels = {"scheduled": "Geplant", "live": "Voraussichtlich live", "awaiting_result": "Ergebnis offen",
+        labels = {"scheduled": "Geplant", "live": LIVE_LABEL, "awaiting_result": "Ergebnis offen",
                   "completed": "Abgeschlossen", "cancelled": "Abgesagt"}
         title = f"Deine Matches · Seite {self.page}/{self.pages}" if self.pages > 1 else "Deine Matches"
         embed = discord.Embed(title=title)
         for match in matches:
             game = display_game(self.cog.settings.with_current_icon(match))
+            post = self.cog.store.post(f"match:{match.id}")
+            link = "Matchpost wird veröffentlicht"
+            if post and post["pages"] and (message_id := post["pages"][0]["message_id"]):
+                link = f"[Matchpost öffnen](https://discord.com/channels/{self.cog.settings.guild_id}/{post['channel_id']}/{message_id})"
             embed.add_field(
                 name=f"#{match.id} · {game} · {labels[match.status_at(now)]}",
-                value=f"{match.local_start:%d.%m.%Y um %H:%M} Uhr · {team_pair(match, show_result=True)}", inline=False,
+                value=f"{match.local_start:%d.%m.%Y um %H:%M} Uhr · {team_pair(match, show_result=True)}\n{link}", inline=False,
             )
         return embed
-
-    @discord.ui.select(placeholder="Match auswählen")
-    async def select(self, interaction: discord.Interaction, selection: discord.ui.Select) -> None:
-        await self.cog.open_list_match(interaction, int(selection.values[0]))
 
     @discord.ui.button(label="Zurück", row=1)
     async def previous(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

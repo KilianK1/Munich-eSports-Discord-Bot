@@ -5,11 +5,11 @@
 - Öffne den Eingabekanal deiner Abteilung und verwende `/match add`. Bei einer passenden Teamrolle erkennt der Bot dein Team automatisch. Wenn du mehreren Teams angehörst, wähle das Team im Feld `mein_team`.
 - Gib Gegner, Datum, Uhrzeit und Liga oder Turnier an. Die Felder zeigen Vorschläge. Neue Wettbewerbe und Gegner kannst du direkt eintragen. Stream, Matchseite und Serienformat sind optional. Die Links erscheinen öffentlich im Kalender.
 - Beim Datum kannst du direkt `morgen`, `heute` oder `übermorgen` tippen. Bei der Uhrzeit geht `20:30` genauso wie `2030` oder `20.30`.
-- Nach `/match add` siehst du eine private Matchkarte mit „Bearbeiten“, „Absagen“ und „Ergebnis eintragen“. Eine Absage musst du bestätigen. Ab Spielbeginn kannst du die Punktzahl deines Teams und die des Gegners getrennt eintragen.
-- `/match list` zeigt deine offenen Matches. Wähle ein Match aus, um dieselbe Karte zu öffnen. Mit `status`, `team`, `tage_zurueck` und `limit` kannst du die Liste eingrenzen und auch abgeschlossene oder abgesagte Matches finden.
+- Nach `/match add` erscheint ein Matchpost im Eingabekanal mit „Bearbeiten“, „Absagen“ und „Ergebnis eintragen“. Die Buttons funktionieren auch nach einem Discord- oder Bot-Neustart. Eine Absage bestätigst du privat. Ab Spielbeginn kannst du die Punktzahl deines Teams und die des Gegners getrennt eintragen.
+- `/match list` zeigt deine offenen Matches und verlinkt direkt zu ihren Matchposts. Mit `status`, `team`, `tage_zurueck` und `limit` kannst du die Liste eingrenzen und auch abgeschlossene oder abgesagte Matches finden.
 - Du kannst auch `/match edit`, `/match cancel` und `/match result` verwenden. Mit `-` entfernst du einen optionalen Link oder das Format. Beim Slash-Befehl behalten ausgelassene Felder ihren Wert.
 
-Die Wochenkarte zeigt „🔴 Live“ ab der eingetragenen Startzeit für bis zu zwei Stunden. Sobald ein Ergebnis eingetragen oder das Match abgesagt wird, verschwindet der Hinweis. Der Post „Live und demnächst“ unter den Wochenposts zeigt diese Matches und die Starts der nächsten 24 Stunden mit verfügbaren Links.
+Der Matchpost und die Wochenkarte zeigen „🔴 LIVE“ ab der eingetragenen Startzeit für bis zu zwei Stunden. Sobald ein Ergebnis eingetragen oder das Match abgesagt wird, verschwindet der Hinweis. Der Post „Live und demnächst“ unter den Wochenposts zeigt diese Matches und die Starts der nächsten 24 Stunden mit verfügbaren Links.
 
 ## Für die Matchverwaltung
 

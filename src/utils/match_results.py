@@ -26,6 +26,7 @@ MATCH_STYLES = {
     "cancelled": ("Abgesagt", 0x626B79),
 }
 CALENDAR_COLOUR = 0x3B72C4
+LIVE_LABEL = "🔴 LIVE"
 
 
 def discord_id(value: str) -> int:
@@ -199,7 +200,7 @@ def match_block(match: Match, *, live: bool) -> str:
     if match.status == "cancelled":
         timing.append("**Abgesagt**")
     elif live and match.status == "scheduled":
-        timing.append("🔴 Live")
+        timing.append(LIVE_LABEL)
     timing.extend(match_links(match))
     return f"⚔️ **{team_pair(match, show_result=True)}**\n{' · '.join(timing)}"
 
@@ -217,13 +218,16 @@ def page_marker(key: str, index: int) -> str:
 class PublicationPage:
     content: str
     embeds: tuple[discord.Embed, ...] = ()
+    view: discord.ui.View | None = None
 
     def message_options(self) -> dict:
-        return {"content": self.content, "embeds": list(self.embeds), "allowed_mentions": NO_MENTIONS}
+        return {"content": self.content, "embeds": list(self.embeds), "allowed_mentions": NO_MENTIONS, "view": self.view}
 
 
-def match_page(match: Match) -> PublicationPage:
+def match_page(match: Match, *, live: bool = False, view: discord.ui.View | None = None) -> PublicationPage:
     status, colour = MATCH_STYLES[match.status]
+    if live:
+        status = LIVE_LABEL
     start = match.local_start
     escape = discord.utils.escape_markdown
     details = [escape(match.league)]
@@ -236,7 +240,7 @@ def match_page(match: Match) -> PublicationPage:
         f"{' · '.join(details)}"
     )
     embed = discord.Embed(title=f"{display_game(match)} · {status}", description=description, colour=colour)
-    return PublicationPage(page_marker(f"match:{match.id}", 0), (embed,))
+    return PublicationPage(page_marker(f"match:{match.id}", 0), (embed,), view)
 
 
 def discord_length(text: str) -> int:
@@ -299,7 +303,7 @@ def focus_page(matches: list[Match], now: datetime) -> PublicationPage | None:
             groups[status].append(match)
 
     embed = discord.Embed(title="Live und demnächst", colour=CALENDAR_COLOUR)
-    for status, label in (("live", "Voraussichtlich live"), ("scheduled", "Demnächst")):
+    for status, label in (("live", LIVE_LABEL), ("scheduled", "Demnächst")):
         matches = groups[status]
         if not matches:
             continue

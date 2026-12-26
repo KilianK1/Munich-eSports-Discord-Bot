@@ -19,10 +19,10 @@ from matches.storage import MatchNotFound, MatchStore
 from utils.choices import string_choices
 from utils.match_publication import SYNC_ERRORS, DiscordCalendar
 from utils.match_results import (
-    MATCH_DAY_PRESETS, NO_MENTIONS, ResultsSettings, discord_id, match_fields, match_page,
+    LIVE_LABEL, MATCH_DAY_PRESETS, NO_MENTIONS, ResultsSettings, discord_id, match_fields,
     parse_match_time, parse_week,
 )
-from utils.match_views import MatchActionsView, MatchListView
+from utils.match_views import CancelMatchView, MatchAction, MatchEditModal, MatchListView, MatchResultModal
 from utils.scheduled import member_has_any_role, weekday_name
 
 
@@ -50,9 +50,11 @@ class MatchResultsCog(commands.Cog):
         self.publisher: asyncio.Task | None = None
 
     async def cog_load(self) -> None:
+        self.bot.add_dynamic_items(MatchAction)
         self.publisher = asyncio.create_task(self._run_publisher())
 
     async def cog_unload(self) -> None:
+        self.bot.remove_dynamic_items(MatchAction)
         if self.publisher is not None:
             self.publisher.cancel()
             with suppress(asyncio.CancelledError):
@@ -108,6 +110,9 @@ class MatchResultsCog(commands.Cog):
         roles = {role.id for role in member.roles}
         return {self.settings.captain_role_id, role_id} <= roles
 
+    def _is_match_captain(self, interaction: discord.Interaction, match: Match) -> bool:
+        return match.owner_id == interaction.user.id and self._is_team_captain(interaction.user, match.team_role_id)
+
     def _eligible_teams(self, interaction: discord.Interaction, game: str) -> dict[int, str]:
         if not member_has_any_role(interaction.user, {self.settings.captain_role_id}):
             return {}
@@ -132,10 +137,6 @@ class MatchResultsCog(commands.Cog):
     @staticmethod
     def now() -> datetime:
         return datetime.now(BERLIN)
-
-    def match_card(self, match: Match, author_id: int) -> dict:
-        embed, = match_page(self.settings.with_current_icon(match)).embeds
-        return {"embed": embed, "view": MatchActionsView(self, author_id, match, self.now())}
 
     async def _change(
         self, interaction: discord.Interaction, result_id: str | None, fields: dict | None = None,
@@ -184,10 +185,10 @@ class MatchResultsCog(commands.Cog):
                     )
                 if old is None or (not admin_action and old.channel_id != interaction.channel_id):
                     raise ValueError("In diesem Kanal gibt es kein Ergebnis mit dieser ID.")
-                if not manager and (old.owner_id != interaction.user.id or not self._is_team_captain(interaction.user, old.team_role_id)):
+                if not manager and not self._is_match_captain(interaction, old):
                     raise ValueError("Das Match gehört einem anderen Captain oder dir fehlt die Team- oder Captain-Rolle.")
                 if expected_update is not None and old.updated_at != expected_update:
-                    raise ValueError("Das Match wurde inzwischen geändert. Öffne `/match list` erneut.")
+                    raise ValueError("Das Match wurde inzwischen geändert. Öffne die Aktion am Matchpost erneut.")
                 if action == "delete":
                     return replace(old, status="deleted")
                 if not manager and old.status != "scheduled":
@@ -233,7 +234,6 @@ class MatchResultsCog(commands.Cog):
         await interaction.edit_original_response(
             content=f"{confirmation} Die Discord-Nachrichten werden im Hintergrund aktualisiert.",
             allowed_mentions=NO_MENTIONS,
-            **(self.match_card(match, interaction.user.id) if action == "add" or expected_update is not None else {}),
         )
         if team_role is not None and match.scheduled_at > now:
             try:
@@ -368,7 +368,7 @@ class MatchResultsCog(commands.Cog):
                            seite="Seite zum Öffnen")
     @app_commands.choices(status=[
         app_commands.Choice(name=label, value=value) for label, value in (
-            ("Offene Matches", "open"), ("Ergebnis offen", "awaiting_result"), ("Voraussichtlich live", "live"),
+            ("Offene Matches", "open"), ("Ergebnis offen", "awaiting_result"), (LIVE_LABEL, "live"),
             ("Geplant", "scheduled"), ("Abgeschlossen", "completed"), ("Abgesagt", "cancelled"), ("Alle", "all"),
         )
     ])
@@ -405,35 +405,38 @@ class MatchResultsCog(commands.Cog):
                        if status == "open" and team is None and tage_zurueck is None else "Keine Matches für diese Auswahl.")
             await interaction.response.send_message(message, ephemeral=True)
             return
-        if len(matches) == 1:
-            match, = matches
-            await interaction.response.send_message(
-                content=f"Match `{match.id}`", **self.match_card(match, interaction.user.id),
-                ephemeral=True, allowed_mentions=NO_MENTIONS,
-            )
-            return
         view = MatchListView(self, interaction.user.id, matches, page=seite)
         await interaction.response.send_message(
-            embed=view.render(now), view=view, ephemeral=True, allowed_mentions=NO_MENTIONS,
+            embed=view.render(now), view=view if view.pages > 1 else None, ephemeral=True, allowed_mentions=NO_MENTIONS,
         )
 
     @list_matches.autocomplete("team")
     async def list_team_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         return await self.team_autocomplete(interaction, current)
 
-    async def open_list_match(self, interaction: discord.Interaction, match_id: int) -> None:
+    async def open_match_action(self, interaction: discord.Interaction, match_id: int, action: str) -> None:
         try:
             match = self.store.get_match(match_id)
         except STORAGE_ERRORS:
             await interaction.response.send_message(STORAGE_ERROR, ephemeral=True)
             return
-        if (match is None or match.owner_id != interaction.user.id or match.channel_id != interaction.channel_id
-                or self._input_game(interaction) != match.game or not self._is_team_captain(interaction.user, match.team_role_id)):
-            await interaction.response.send_message("Dir fehlt der Zugriff auf dieses Match.", ephemeral=True)
+        if (match is None or match.channel_id != interaction.channel_id or self._input_game(interaction) != match.game
+                or not (self._is_manager(interaction) or self._is_match_captain(interaction, match))):
+            await interaction.response.send_message("Nur der zuständige Captain und die Matchverwaltung können dieses Match ändern.", ephemeral=True)
             return
-        await interaction.response.send_message(
-            content=f"Match `{match.id}`", **self.match_card(match, interaction.user.id), ephemeral=True, allowed_mentions=NO_MENTIONS,
-        )
+        if match.status != "scheduled":
+            await interaction.response.send_message("Dieses Match ist bereits abgeschlossen oder abgesagt.", ephemeral=True)
+            return
+        if action == "edit":
+            await interaction.response.send_modal(MatchEditModal(self, match))
+        elif action == "cancel":
+            await interaction.response.send_message(
+                f"Match `#{match.id}` wirklich absagen?", view=CancelMatchView(self, interaction.user.id, match), ephemeral=True,
+            )
+        elif match.scheduled_at <= self.now():
+            await interaction.response.send_modal(MatchResultModal(self, match))
+        else:
+            await interaction.response.send_message("Ergebnisse können ab dem eingetragenen Spielbeginn erfasst werden.", ephemeral=True)
 
     @match_group.command(name="admin-delete", description="Löscht ein Match aus dem Kalender")
     @app_commands.describe(ergebnis_id=MATCH_SELECTION)
