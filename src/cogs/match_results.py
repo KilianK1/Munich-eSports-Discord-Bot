@@ -22,7 +22,7 @@ from utils.match_results import (
     LIVE_LABEL, MATCH_DAY_PRESETS, NO_MENTIONS, ResultsSettings, discord_id, match_fields,
     parse_match_time, parse_week,
 )
-from utils.match_views import CancelMatchView, MatchAction, MatchForm, MatchListView, MatchResultModal
+from utils.match_views import CancelMatchView, MatchAction, MatchForm, MatchListView, MatchResultModal, MatchSuggestionsView
 from utils.scheduled import member_has_any_role, weekday_name
 
 
@@ -260,7 +260,7 @@ class MatchResultsCog(commands.Cog):
             liga=liga, format=format, stream_link=stream_link, match_link=match_link,
         ), action="add")
 
-    @match_group.command(name="add-form", description="Öffnet ein Formular für ein neues Match")
+    @match_group.command(name="add-form", description="Öffnet Vorschläge und das Formular für ein neues Match")
     @app_commands.describe(mein_team="Bei genau einem Team automatisch, sonst Team auswählen")
     async def result_add_form(self, interaction: discord.Interaction, mein_team: str | None = None) -> None:
         game = self._input_game(interaction)
@@ -276,7 +276,16 @@ class MatchResultsCog(commands.Cog):
             logger.exception("Could not look up eligible teams for the add form.")
             await interaction.response.send_message(STORAGE_ERROR, ephemeral=True)
             return
-        await interaction.response.send_modal(MatchForm(self, team=str(team_role)))
+        suggestions = {
+            "gegner_team": ("Gegner auswählen", self._history_choices(interaction, "", "opponent")),
+            "liga": ("Liga oder Turnier auswählen", self._history_choices(interaction, "", "league")),
+            "datum": ("Datum auswählen", await self.date_autocomplete(interaction, "")),
+            "uhrzeit": ("Uhrzeit auswählen", await self.time_autocomplete(interaction, "")),
+        }
+        await interaction.response.send_message(
+            "Wähle passende Vorschläge oder öffne das Formular direkt für eigene Angaben.",
+            view=MatchSuggestionsView(self, interaction.user.id, str(team_role), suggestions), ephemeral=True,
+        )
 
     @result_add.autocomplete("mein_team")
     @result_add_form.autocomplete("mein_team")

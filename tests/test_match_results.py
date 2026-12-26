@@ -388,12 +388,18 @@ def test_add_form_infers_team_and_uses_match_publication(results):
         cog = results.cog
         for denied in (results.interaction(channel_id=20), results.interaction(roles=[TEAM])):
             await cog.result_add_form.callback(cog, denied)
-            denied.response.send_modal.assert_not_called()
-            assert denied.response.send_message.await_args.kwargs["ephemeral"]
+            denial = denied.response.send_message.await_args.kwargs
+            assert denial["ephemeral"] and "view" not in denial
 
         ctx = results.interaction()
         await cog.result_add_form.callback(cog, ctx)
-        modal = ctx.response.send_modal.await_args.args[0]
+        response = ctx.response.send_message.await_args.kwargs
+        assert response["ephemeral"]
+        view = response["view"]
+        assert {item.field for item in view.children if isinstance(item, discord.ui.Select)} == {"datum", "uhrzeit"}
+        opening = results.interaction()
+        await view.open_form.callback(opening)
+        modal = opening.response.send_modal.await_args.args[0]
         assert modal.title == "Match eintragen" and len(modal.children) == 5
         assert modal.links.default is None and not cog.store.list_matches()
 
@@ -419,15 +425,30 @@ def test_add_form_infers_team_and_uses_match_publication(results):
     asyncio.run(run())
 
 
-def test_add_form_allows_choosing_one_of_multiple_teams(results):
+def test_add_form_prefills_suggestions_for_selected_team(results):
     async def run():
         cog = results.cog
+        await results.add(publish=False, gegner_team="Bekannter Gegner", liga="Winterliga")
         cog.store.save_team("52", dict(department="VAL", name="Academy", role=52, texts=[82], voice=72))
         ctx = results.interaction(roles=[CAPTAIN, TEAM, 52])
         await cog.result_add_form.callback(cog, ctx)
         assert "Vorschlagsliste" in ctx.response.send_message.await_args.args[0]
         await cog.result_add_form.callback(cog, ctx, mein_team="52")
-        assert ctx.response.send_modal.await_args.args[0].team == "52"
+        view = ctx.response.send_message.await_args.kwargs["view"]
+        assert not await view.interaction_check(results.interaction(user_id=82))
+        selects = {item.field: item for item in view.children if isinstance(item, discord.ui.Select)}
+        chosen = {"gegner_team": "Bekannter Gegner", "liga": "Winterliga", "datum": "2026-12-26", "uhrzeit": "20:30"}
+        for field, value in chosen.items():
+            select = selects[field]
+            assert value in {option.value for option in select.options}
+            select._values = [value]
+            await select.callback(ctx)
+
+        await view.open_form.callback(ctx)
+        modal = ctx.response.send_modal.await_args.args[0]
+        assert modal.team == "52"
+        assert modal.opponent.default == "Bekannter Gegner" and modal.league.default == "Winterliga"
+        assert modal.kickoff.default == "2026-12-26 20:30"
 
     asyncio.run(run())
 

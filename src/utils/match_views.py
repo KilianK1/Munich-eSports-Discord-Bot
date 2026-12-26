@@ -5,6 +5,7 @@ from re import Match as RegexMatch
 from typing import TYPE_CHECKING
 
 import discord
+from discord import app_commands
 
 from matches.models import Match
 from utils.match_results import LIVE_LABEL, display_game, team_pair
@@ -114,15 +115,54 @@ class MatchListView(CaptainView):
         await interaction.response.edit_message(embed=self.render(self.cog.now()), view=self)
 
 
+class MatchSuggestionSelect(discord.ui.Select):
+    def __init__(self, field: str, label: str, choices: list[app_commands.Choice[str]], row: int):
+        super().__init__(placeholder=label, min_values=0, row=row, options=[
+            discord.SelectOption(label=choice.name, value=choice.value) for choice in choices
+        ])
+        self.field = field
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        for option in self.options:
+            option.default = option.value in self.values
+        await interaction.response.edit_message(view=self.view)
+
+
+class MatchSuggestionsView(CaptainView):
+    def __init__(
+        self, cog: "MatchResultsCog", author_id: int, team: str,
+        suggestions: dict[str, tuple[str, list[app_commands.Choice[str]]]],
+    ):
+        super().__init__(cog, author_id)
+        self.team = team
+        for row, (field, (label, choices)) in enumerate(suggestions.items()):
+            if choices:
+                self.add_item(MatchSuggestionSelect(field, label, choices, row))
+
+    @discord.ui.button(label="Formular öffnen", style=discord.ButtonStyle.primary, row=4)
+    async def open_form(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        fields = {
+            item.field: option.value
+            for item in self.children if isinstance(item, MatchSuggestionSelect)
+            for option in item.options if option.default
+        }
+        await interaction.response.send_modal(MatchForm(self.cog, team=self.team, prefill=fields))
+
+
 class MatchForm(discord.ui.Modal):
-    def __init__(self, cog: "MatchResultsCog", match: Match | None = None, *, team: str | None = None):
+    def __init__(
+        self, cog: "MatchResultsCog", match: Match | None = None, *, team: str | None = None,
+        prefill: dict[str, str] | None = None,
+    ):
         super().__init__(title="Match bearbeiten" if match else "Match eintragen", timeout=300)
         self.cog = cog
         self.match = match
         self.team = team
-        self.opponent = discord.ui.TextInput(default=match.opponent if match else None, max_length=80)
-        self.kickoff = discord.ui.TextInput(default=f"{match.local_start:%d.%m.%Y %H:%M}" if match else None, max_length=40)
-        self.league = discord.ui.TextInput(default=match.league if match else None, max_length=80)
+        prefill = prefill or {}
+        suggested_kickoff = " ".join(prefill[field] for field in ("datum", "uhrzeit") if field in prefill)
+        self.opponent = discord.ui.TextInput(default=match.opponent if match else prefill.get("gegner_team"), max_length=80)
+        self.kickoff = discord.ui.TextInput(default=f"{match.local_start:%d.%m.%Y %H:%M}" if match else suggested_kickoff, max_length=40)
+        self.league = discord.ui.TextInput(default=match.league if match else prefill.get("liga"), max_length=80)
         self.series = discord.ui.TextInput(default=match.format if match else None, required=False, max_length=24)
         links = None
         if match and (match.stream_url or match.match_page_url):
