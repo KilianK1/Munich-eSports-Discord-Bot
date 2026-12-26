@@ -184,7 +184,7 @@ def match_details(match: Match) -> str:
 
 
 def match_block(match: Match) -> str:
-    game = discord.utils.escape_markdown(display_game(match))
+    game = match.game_icon or discord.utils.escape_markdown(display_game(match))
     status = " · **Abgesagt**" if match.status == "cancelled" else ""
     return f"**{team_pair(match, show_result=True)}**\n{match.local_start:%H:%M}{status} · {game} · {match_details(match)}"
 

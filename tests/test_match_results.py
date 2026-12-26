@@ -409,6 +409,8 @@ def test_empty_edit_and_invalid_record_do_not_change_posts(results):
 
 def test_calendar_focus_list_modal_cancel_and_transfer(results):
     async def run():
+        icon = "<:valorant_icon:123456789012345678>"
+        results.cog.settings = replace(results.settings, game_icons={"VAL": icon})
         live = await results.add(gegner_team="Live Team", datum="25.12.26", uhrzeit="16:30")
         soon = await results.add(gegner_team="Soon Team", datum="2026-12-25", uhrzeit="20:00")
         awaiting = await results.add(gegner_team="Past Team", datum="25.12.26", uhrzeit="10:00")
@@ -418,6 +420,7 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         week_card, = results.output.messages[week_post["message_id"]].embeds
         assert "**Freitag, 25.12.**" in week_card.description
         assert "**Samstag, 26.12.**\n\n**München – Anderes Team**" in week_card.description
+        assert f"16:30 · {icon} · Winterliga" in week_card.description
 
         focus_page = results.cog.store.post("focus:calendar")["pages"][0]
         focus_embed = results.output.messages[focus_page["message_id"]].embeds[0]
