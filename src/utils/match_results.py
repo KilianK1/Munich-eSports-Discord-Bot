@@ -250,7 +250,7 @@ def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
         day = lead_match.local_start.date()
         day_heading = f"### {WEEKDAYS[day.weekday()]}, {day:%d.%m.}\n\n"
         game = lead_match.game_icon or escape(display_game(lead_match))
-        competition_heading = f"{game} · {escape(lead_match.league)}\n"
+        competition_heading = f"**{game} · {escape(lead_match.league)}**\n\n"
         prefix = competition_heading if day == previous_day else day_heading + competition_heading
         for match in entries:
             block = match_block(match)
