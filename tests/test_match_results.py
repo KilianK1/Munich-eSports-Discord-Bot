@@ -156,7 +156,7 @@ def match_card_text(message):
 
 
 def match_buttons(message):
-    return [item for item in message.view.walk_children() if isinstance(item, MatchAction)]
+    return {item.action: item for item in message.view.walk_children() if isinstance(item, MatchAction)}
 
 
 def reply(interaction):
@@ -308,7 +308,7 @@ def test_persistent_match_actions_match_user_permissions(results):
         assert "view" not in own.edit_original_response.await_args.kwargs and "embed" not in own.edit_original_response.await_args.kwargs
         message = match_message(results, own.match_id)
         assert message.view.is_persistent()
-        assert [action.item.label for action in match_buttons(message)] == ["Bearbeiten", "Absagen", "Ergebnis eintragen"]
+        assert [action.item.label for action in match_buttons(message).values()] == ["Bearbeiten", "Links", "Absagen", "Ergebnis eintragen"]
         foreign = await results.add(results.interaction(user_id=82), publish=False, gegner_team="Fremder Gegner")
         other_channel = await results.add(results.interaction(channel_id=11), publish=False)
         captain = results.interaction(command="edit")
@@ -324,7 +324,7 @@ def test_persistent_match_actions_match_user_permissions(results):
         listing = captain.response.send_message.await_args.kwargs
         assert listing["view"] is None
         assert f"https://discord.com/channels/{GUILD_ID}/10/{message.id}" in listing["embed"].fields[0].value
-        action = match_buttons(message)[2]
+        action = match_buttons(message)["result"]
         for denied in (results.interaction(user_id=82), results.interaction(roles=[CAPTAIN]), results.interaction(guild_id=123)):
             await action.callback(denied)
             denied.response.send_modal.assert_not_called()
@@ -364,20 +364,39 @@ def test_match_post_edit_preserves_fields_and_rejects_stale_submissions(results)
                                     match_link="https://example.com/match")
         message = match_message(results, created.match_id)
         ctx = results.interaction()
-        await match_buttons(message)[0].callback(ctx)
+        await match_buttons(message)["edit"].callback(ctx)
         modal = ctx.response.send_modal.await_args.args[0]
         assert modal.kickoff.default == "31.12.2026 19:00"
         assert modal.series.default == "BO3"
         modal.kickoff._value = "morgen 2030"
-        modal.links._value = "-\nhttps://example.com/match"
         await modal.on_submit(ctx)
 
         match = results.cog.store.get_match(int(created.match_id))
         assert match.local_start.strftime("%d.%m. %H:%M") == "26.12. 20:30"
         assert match.format == "BO3"
-        assert not match.stream_url and match.match_page_url == "https://example.com/match"
+        assert match.stream_url == "https://example.com/stream" and match.match_page_url == "https://example.com/match"
         await modal.on_submit(ctx)
         assert "inzwischen geändert" in reply(ctx)
+
+    asyncio.run(run())
+
+
+def test_match_post_link_editor_uses_two_independent_fields(results):
+    async def run():
+        created = await results.add(stream_link="https://example.com/stream", match_link="https://example.com/match")
+        action = match_buttons(match_message(results, created.match_id))["links"]
+        ctx = results.interaction()
+        await action.callback(ctx)
+        modal = ctx.response.send_modal.await_args.args[0]
+        assert modal.stream.default == "https://example.com/stream"
+        assert modal.match_page.default == "https://example.com/match"
+
+        modal.stream._value = ""
+        modal.match_page._value = "https://example.com/new-match"
+        await modal.on_submit(ctx)
+        match = results.cog.store.get_match(int(created.match_id))
+        assert not match.stream_url and match.match_page_url == "https://example.com/new-match"
+        assert match.opponent == "Gegner" and match.league == "Winterliga"
 
     asyncio.run(run())
 
@@ -386,7 +405,7 @@ def test_icons_and_week_live_marker_refresh_existing_posts(results):
     async def run():
         added = await results.add(datum="25.12.26", uhrzeit="17:30")
         message = match_message(results, added.match_id)
-        assert match_buttons(message)[2].item.disabled
+        assert match_buttons(message)["result"].item.disabled
         offline = await results.add(gegner_team="Offline", datum="25.12.26", uhrzeit="17:45")
         week_id = results.cog.store.post("week:2026-W52")["pages"][0]["message_id"]
         final_settings = replace(results.settings, game_icons={"VAL": "🛡️"})
@@ -396,14 +415,14 @@ def test_icons_and_week_live_marker_refresh_existing_posts(results):
         assert "**🛡️ · Winterliga**" in results.output.messages[week_id].embeds[0].description
         assert "⏰ 17:30 · 🔴 LIVE" in results.output.messages[week_id].embeds[0].description
         assert "**🛡️ VALORANT · 🔴 LIVE**" in match_card_text(message)
-        assert not match_buttons(message)[2].item.disabled
+        assert not match_buttons(message)["result"].item.disabled
 
         results.clock.instant = datetime(2026, 12, 25, 19, 30, tzinfo=timezone.utc)
         await restarted.retry_publications()
         assert "🔴 LIVE" not in results.output.messages[week_id].embeds[0].description
         assert "🔴 LIVE" not in match_card_text(message)
         assert restarted.store.get_match(int(added.match_id)).status == "scheduled"
-        assert not match_buttons(match_message(results, offline.match_id))[2].item.disabled
+        assert not match_buttons(match_message(results, offline.match_id))["result"].item.disabled
         assert not restarted.store.jobs()
 
     asyncio.run(run())
@@ -636,14 +655,14 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
             f"#{match.match_id}" for match in (live, soon, awaiting)
         }
 
-        await match_buttons(match_message(results, awaiting.match_id))[2].callback(ctx)
+        await match_buttons(match_message(results, awaiting.match_id))["result"].callback(ctx)
         modal = ctx.response.send_modal.await_args.args[0]
         modal.own_score._value = "2"
         modal.opponent_score._value = "0"
         await modal.on_submit(results.interaction())
         soon_message = match_message(results, soon.match_id)
-        assert match_buttons(soon_message)[2].item.disabled
-        await match_buttons(soon_message)[1].callback(ctx)
+        assert match_buttons(soon_message)["result"].item.disabled
+        await match_buttons(soon_message)["cancel"].callback(ctx)
         confirmation = ctx.response.send_message.await_args.kwargs
         assert confirmation["ephemeral"]
         cancel = confirmation["view"]

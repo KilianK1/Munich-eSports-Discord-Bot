@@ -22,7 +22,7 @@ from utils.match_results import (
     LIVE_LABEL, MATCH_DAY_PRESETS, NO_MENTIONS, ResultsSettings, discord_id, match_fields,
     parse_match_time, parse_week,
 )
-from utils.match_views import CancelMatchView, MatchAction, MatchEditModal, MatchListView, MatchResultModal
+from utils.match_views import CancelMatchView, MatchAction, MatchEditModal, MatchLinksModal, MatchListView, MatchResultModal
 from utils.scheduled import member_has_any_role, weekday_name
 
 
@@ -421,6 +421,8 @@ class MatchResultsCog(commands.Cog):
             return
         if action == "edit":
             await interaction.response.send_modal(MatchEditModal(self, match))
+        elif action == "links":
+            await interaction.response.send_modal(MatchLinksModal(self, match))
         elif action == "cancel":
             await interaction.response.send_message(
                 f"Match `#{match.id}` wirklich absagen?", view=CancelMatchView(self, interaction.user.id, match), ephemeral=True,
