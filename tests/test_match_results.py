@@ -148,11 +148,12 @@ def test_result_lifecycle_moves_week_and_preserves_fields(results):
         old_post = next(iter(results.output.messages))
         input_post = next(iter(results.input.messages))
         assert "KW 53/2026" in content(results.output)
-        assert "Geplant" in content(results.output)
+        assert "Geplant" not in content(results.output)
         assert result_id in content(results.input)
         assert results.input.messages[input_post].embeds[0].title == "VALORANT · Geplant"
         assert "[Stream](https://example.com/stream%282%29)" in content(results.input)
-        assert results.output.messages[old_post].embeds[0].title == "Donnerstag, 31.12."
+        week_card, = results.output.messages[old_post].embeds
+        assert week_card.description.startswith("**Donnerstag, 31.12.**\n\n**München – Gegner**\n19:00 · VALORANT")
 
         edit = results.interaction()
         await results.cog.result_edit.callback(results.cog, edit, result_id, uhrzeit=" 20:30 ")
@@ -162,14 +163,14 @@ def test_result_lifecycle_moves_week_and_preserves_fields(results):
         assert list(results.output.messages) == [old_post]
         assert "20:30 Uhr" in content(results.input)
         assert "2:1" in content(results.output)
-        assert results.input.messages[input_post].embeds[0].description.startswith("München **2:1** Gegner")
-        assert results.output.messages[old_post].embeds[0].description.startswith("**20:30 Uhr**")
+        assert results.input.messages[input_post].embeds[0].description.startswith("**München 2:1 Gegner**")
+        assert "**München 2:1 Gegner**\n20:30 · VALORANT" in results.output.messages[old_post].embeds[0].description
 
         move = results.interaction(roles=[STAFF_ROLE_ID])
         await results.cog.admin_edit.callback(results.cog, move, result_id, datum="04.01.27", stream_link="-")
         await results.cog.retry_publications()
         assert "KW 01/2027" in content(results.output)
-        assert "20:30 Uhr" in content(results.output)
+        assert "20:30 · VALORANT" in content(results.output)
         assert "example.com" not in content(results.output)
         assert old_post not in results.output.messages
         assert list(results.input.messages) == [input_post]
@@ -199,7 +200,8 @@ def test_writes_are_scoped_to_guild_input_channel_and_author_or_staff(results):
             assert "aktualisiert" not in reply(intruder)
         await results.cog.result_delete.callback(results.cog, results.interaction(user_id=99), original.match_id, True)
         assert results.cog.store.get_match(int(original.match_id)) is not None
-        assert "Geplant" in content(results.output)
+        assert results.cog.store.get_match(int(original.match_id)).status == "scheduled"
+        assert "**München – Gegner**" in content(results.output)
 
     asyncio.run(run())
 
@@ -324,7 +326,9 @@ def test_parallel_adds_are_sorted_and_weekly_pages_shrink(results):
         ))
         pages = list(results.output.messages.values())
         assert len(pages) > 1
-        assert all(sum(len((embed.title + embed.description).encode("utf-16-le")) // 2 for embed in page.embeds) <= 6000 for page in pages)
+        assert all(len(page.embeds) == 1 for page in pages)
+        assert all(len(page.embeds[0].description.encode("utf-16-le")) // 2 <= 4096 for page in pages)
+        assert all(page.embeds[0].description.startswith("**Donnerstag, 31.12.**") for page in pages)
         for hour in range(9):
             assert content(results.output).index(f"Team {hour:02d}") < content(results.output).index(f"Team {hour + 1:02d}")
 
@@ -369,7 +373,7 @@ def test_repair_puts_weekly_pages_back_in_discord_order(results):
                               stream_link="https://example.com/" + "x" * 270, match_link="https://example.com/" + "y" * 270)
         other = await results.add(datum="04.01.27")
         pages = results.cog.store.post("week:2026-W53")["pages"]
-        assert len(pages) == 2
+        assert len(pages) > 1
         del results.output.messages[pages[0]["message_id"]]
         other_message_id = results.cog.store.post(f"match:{other.match_id}")["pages"][0]["message_id"]
         other_message = results.input.messages[other_message_id]
@@ -380,7 +384,7 @@ def test_repair_puts_weekly_pages_back_in_discord_order(results):
         await results.cog.result_sync.callback(results.cog, ctx, "2026-W53")
         await results.cog.retry_publications()
         fixed = [msg.content for msg in results.output.messages.values() if "KW 53/2026" in msg.content]
-        assert [page.splitlines()[-1][-1] for page in fixed] == ["1", "2"]
+        assert [page.splitlines()[-1].split()[-1] for page in fixed] == [str(i + 1) for i in range(len(pages))]
         other_message.edit.assert_not_awaited()
 
     asyncio.run(run())
@@ -408,7 +412,12 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         live = await results.add(gegner_team="Live Team", datum="25.12.26", uhrzeit="16:30")
         soon = await results.add(gegner_team="Soon Team", datum="2026-12-25", uhrzeit="20:00")
         awaiting = await results.add(gegner_team="Past Team", datum="25.12.26", uhrzeit="10:00")
-        await results.add(results.interaction(user_id=82), gegner_team="Anderes Team")
+        await results.add(results.interaction(user_id=82), gegner_team="Anderes Team", datum="26.12.26", uhrzeit="20:00")
+
+        week_post = results.cog.store.post("week:2026-W52")["pages"][0]
+        week_card, = results.output.messages[week_post["message_id"]].embeds
+        assert "**Freitag, 25.12.**" in week_card.description
+        assert "**Samstag, 26.12.**\n\n**München – Anderes Team**" in week_card.description
 
         focus_page = results.cog.store.post("focus:calendar")["pages"][0]
         focus_embed = results.output.messages[focus_page["message_id"]].embeds[0]

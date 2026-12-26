@@ -5,7 +5,6 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from itertools import groupby
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -168,7 +167,7 @@ def display_game(match: Match) -> str:
 def team_pair(match: Match, name_limit: int | None = None, *, show_result: bool = False) -> str:
     own, opponent = (discord.utils.escape_markdown(name[:name_limit]) for name in (match.team_display_name, match.opponent))
     if show_result and match.status == "completed" and match.score_text:
-        return f"{own} **{discord.utils.escape_markdown(match.score_text)}** {opponent}"
+        return f"{own} {match.score_text} {opponent}"
     return f"{own} – {opponent}"
 
 
@@ -185,12 +184,9 @@ def match_details(match: Match) -> str:
 
 
 def match_block(match: Match) -> str:
-    status, _ = MATCH_STYLES[match.status]
     game = discord.utils.escape_markdown(display_game(match))
-    return (
-        f"**{match.local_start:%H:%M} Uhr** · {game} · {status}\n"
-        f"{team_pair(match, show_result=True)}\n{match_details(match)}"
-    )
+    status = " · **Abgesagt**" if match.status == "cancelled" else ""
+    return f"**{team_pair(match, show_result=True)}**\n{match.local_start:%H:%M}{status} · {game} · {match_details(match)}"
 
 
 def page_marker(key: str, index: int) -> str:
@@ -215,7 +211,7 @@ def match_page(match: Match) -> PublicationPage:
     status, colour = MATCH_STYLES[match.status]
     start = match.local_start
     description = (
-        f"{team_pair(match, show_result=True)}\n\n"
+        f"**{team_pair(match, show_result=True)}**\n\n"
         f"{WEEKDAYS[start.weekday()]}, {start:%d.%m.%Y} · **{start:%H:%M} Uhr**\n"
         f"{match_details(match)}"
     )
@@ -233,31 +229,29 @@ def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
     last = first + timedelta(days=min(6, (date.max - first).days))
     heading = f"## Matchkalender · KW {number}/{year}\n{first:%d.%m.} – {last:%d.%m.%Y} · Deutsche Ortszeit"
     key = f"week:{week}"
-    embeds = []
-    for day, entries in groupby(matches, key=lambda match: match.local_start.date()):
-        label = f"{WEEKDAYS[day.weekday()]}, {day:%d.%m.}"
-        body = ""
-        for match in entries:
-            block = match_block(match)
-            if body and discord_length(body + "\n\n" + block) > 4096:
-                embeds.append(discord.Embed(title=label, description=body, colour=CALENDAR_COLOUR))
-                body = ""
-            body = f"{body}\n\n{block}" if body else block
-        embeds.append(discord.Embed(title=label, description=body, colour=CALENDAR_COLOUR))
-
-    pages = []
-    batch = []
-    size = 0
-    for embed in embeds:
-        length = discord_length(embed.title + embed.description)
-        if len(batch) == 10 or size + length > 6000:
-            pages.append(PublicationPage(heading + "\n\n" + page_marker(key, len(pages)), tuple(batch)))
-            batch, size = [], 0
-        batch.append(embed)
-        size += length
-    if batch:
-        pages.append(PublicationPage(heading + "\n\n" + page_marker(key, len(pages)), tuple(batch)))
-    return pages
+    bodies = []
+    body = ""
+    previous_day = None
+    for match in matches:
+        day = match.local_start.date()
+        label = f"**{WEEKDAYS[day.weekday()]}, {day:%d.%m.}**\n\n"
+        block = match_block(match)
+        section = block if day == previous_day else label + block
+        description = f"{body}\n\n{section}" if body else section
+        if body and discord_length(description) > 4096:
+            bodies.append(body)
+            description = label + block
+        body = description
+        previous_day = day
+    if body:
+        bodies.append(body)
+    return [
+        PublicationPage(
+            heading + "\n\n" + page_marker(key, index),
+            (discord.Embed(description=body, colour=CALENDAR_COLOUR),),
+        )
+        for index, body in enumerate(bodies)
+    ]
 
 
 def focus_page(matches: list[Match], now: datetime) -> PublicationPage | None:
