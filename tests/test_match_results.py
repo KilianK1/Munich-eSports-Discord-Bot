@@ -14,6 +14,7 @@ import bot
 from cogs.match_results import MatchResultsCog
 from config import GUILD_ID, STAFF_ROLE_ID
 from utils.match_results import ResultsSettings
+from utils.match_views import MatchAction
 
 
 CAPTAIN = 50
@@ -48,21 +49,25 @@ def results(tmp_path, monkeypatch):
 
         async def send(content, **kwargs):
             mentions = kwargs["allowed_mentions"].to_dict()
-            if kwargs.get("delete_after"):
-                assert mentions["parse"] == [] and len(mentions["roles"]) == 1
-                channel.pings.append(content)
-                return
-            else:
-                assert mentions == {"parse": []}
             message_id = next(next_message_id)
-            message = SimpleNamespace(id=message_id, content=content, embeds=kwargs.get("embeds", []),
-                                      view=kwargs.get("view"), author=author)
+            message = SimpleNamespace(id=message_id, author=author)
+
+            def update(content, embeds, view):
+                message.content = content or ""
+                message.embeds = embeds
+                message.view = view
+                message.components = [discord.Container(card, None) for card in view.to_components()] if view else []
+
+            update(content, kwargs.get("embeds", []), kwargs.get("view"))
+            assert mentions.pop("parse") == []
+            if mentions:
+                role, = mentions["roles"]
+                assert f"<@&{role}>" in match_card_text(message)
+                channel.pings.append((message_id, role))
 
             async def edit(*, content, allowed_mentions, embeds, view):
                 assert allowed_mentions.to_dict() == {"parse": []}
-                message.content = content
-                message.embeds = embeds
-                message.view = view
+                update(content, embeds, view)
 
             async def delete():
                 channel.messages.pop(message_id)
@@ -110,6 +115,7 @@ def results(tmp_path, monkeypatch):
             guild=guild if guild_id == guild.id else None,
             user=SimpleNamespace(id=user_id, roles=[guild_roles.get(role, SimpleNamespace(id=role, name=str(role), mentionable=True)) for role in roles]),
             permissions=SimpleNamespace(manage_guild=manage_guild),
+            app_permissions=SimpleNamespace(mention_everyone=False),
             client=client,
             command=SimpleNamespace(name=command) if command else None, namespace=SimpleNamespace(**options),
             response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock(), send_modal=AsyncMock(), edit_message=AsyncMock()),
@@ -135,10 +141,21 @@ def content(channel):
     parts = []
     for message in channel.messages.values():
         parts.append(message.content)
+        parts.append(match_card_text(message))
         for embed in message.embeds:
             parts.extend((embed.title or "", embed.description or ""))
             parts.extend(f"{field.name}\n{field.value}" for field in embed.fields)
     return "\n".join(parts)
+
+
+def match_card_text(message):
+    if message.view is None:
+        return ""
+    return "\n".join(item.content for item in message.view.walk_children() if isinstance(item, discord.ui.TextDisplay))
+
+
+def match_buttons(message):
+    return [item for item in message.view.walk_children() if isinstance(item, MatchAction)]
 
 
 def reply(interaction):
@@ -158,8 +175,8 @@ def test_result_lifecycle_moves_week_and_preserves_fields(results):
         input_post = next(iter(results.input.messages))
         assert "KW 53/2026" in content(results.output)
         assert "Geplant" not in content(results.output)
-        assert result_id in content(results.input)
-        assert results.input.messages[input_post].embeds[0].title == "VALORANT · Geplant"
+        assert "Ergebnis-ID" not in content(results.input)
+        assert "**VALORANT · Geplant**" in match_card_text(results.input.messages[input_post])
         assert "[Stream](https://example.com/stream%282%29)" in content(results.input)
         week_card, = results.output.messages[old_post].embeds
         assert week_card.description.startswith(
@@ -175,7 +192,7 @@ def test_result_lifecycle_moves_week_and_preserves_fields(results):
         assert list(results.output.messages) == [old_post]
         assert "20:30 Uhr" in content(results.input)
         assert "2:1" in content(results.output)
-        assert results.input.messages[input_post].embeds[0].description.startswith("**München 2:1 Gegner**")
+        assert "**München 2:1 Gegner**" in match_card_text(results.input.messages[input_post])
         assert "**VALORANT · Winterliga**\n\n⚔️ **München 2:1 Gegner**\n⏰ 20:30 · BO3" in (
             results.output.messages[old_post].embeds[0].description
         )
@@ -234,7 +251,7 @@ def test_team_selection_and_archive_survive_rename_and_delete(results):
         assert [(choice.name, choice.value) for choice in suggestions] == [("Academy", "52")]
         added = await results.add(results.interaction(roles=[CAPTAIN, 52, RL_TEAM]))
         assert store.get_match(int(added.match_id)).team_display_name == "Academy"
-        assert "<@&52>" in results.input.pings[0]
+        assert results.input.pings == [(match_message(results, added.match_id).id, 52)]
 
         store.save_team("52", {**academy, "name": "Neuer Teamname"})
         await results.cog.retry_publications()
@@ -286,7 +303,7 @@ def test_persistent_match_actions_match_user_permissions(results):
         assert "view" not in own.edit_original_response.await_args.kwargs and "embed" not in own.edit_original_response.await_args.kwargs
         message = match_message(results, own.match_id)
         assert message.view.is_persistent()
-        assert [action.item.label for action in message.view.children] == ["Bearbeiten", "Absagen", "Ergebnis eintragen"]
+        assert [action.item.label for action in match_buttons(message)] == ["Bearbeiten", "Absagen", "Ergebnis eintragen"]
         foreign = await results.add(results.interaction(user_id=82), publish=False, gegner_team="Fremder Gegner")
         other_channel = await results.add(results.interaction(channel_id=11), publish=False)
         captain = results.interaction(command="edit")
@@ -302,7 +319,7 @@ def test_persistent_match_actions_match_user_permissions(results):
         listing = captain.response.send_message.await_args.kwargs
         assert listing["view"] is None
         assert f"https://discord.com/channels/{GUILD_ID}/10/{message.id}" in listing["embed"].fields[0].value
-        action = message.view.children[2]
+        action = match_buttons(message)[2]
         for denied in (results.interaction(user_id=82), results.interaction(roles=[CAPTAIN]), results.interaction(guild_id=123)):
             await action.callback(denied)
             denied.response.send_modal.assert_not_called()
@@ -342,7 +359,7 @@ def test_match_post_edit_preserves_fields_and_rejects_stale_submissions(results)
                                     match_link="https://example.com/match")
         message = match_message(results, created.match_id)
         ctx = results.interaction()
-        await message.view.children[0].callback(ctx)
+        await match_buttons(message)[0].callback(ctx)
         modal = ctx.response.send_modal.await_args.args[0]
         assert modal.kickoff.default == "31.12.2026 19:00"
         assert modal.series.default == "BO3"
@@ -364,7 +381,7 @@ def test_icons_and_week_live_marker_refresh_existing_posts(results):
     async def run():
         added = await results.add(datum="25.12.26", uhrzeit="17:30")
         message = match_message(results, added.match_id)
-        assert message.view.children[2].item.disabled
+        assert match_buttons(message)[2].item.disabled
         offline = await results.add(gegner_team="Offline", datum="25.12.26", uhrzeit="17:45")
         week_id = results.cog.store.post("week:2026-W52")["pages"][0]["message_id"]
         final_settings = replace(results.settings, game_icons={"VAL": "🛡️"})
@@ -373,15 +390,15 @@ def test_icons_and_week_live_marker_refresh_existing_posts(results):
         await restarted.retry_publications()
         assert "**🛡️ · Winterliga**" in results.output.messages[week_id].embeds[0].description
         assert "⏰ 17:30 · 🔴 LIVE" in results.output.messages[week_id].embeds[0].description
-        assert message.embeds[0].title == "🛡️ VALORANT · 🔴 LIVE"
-        assert not message.view.children[2].item.disabled
+        assert "**🛡️ VALORANT · 🔴 LIVE**" in match_card_text(message)
+        assert not match_buttons(message)[2].item.disabled
 
         results.clock.instant = datetime(2026, 12, 25, 19, 30, tzinfo=timezone.utc)
         await restarted.retry_publications()
         assert "🔴 LIVE" not in results.output.messages[week_id].embeds[0].description
-        assert "🔴 LIVE" not in message.embeds[0].title
+        assert "🔴 LIVE" not in match_card_text(message)
         assert restarted.store.get_match(int(added.match_id)).status == "scheduled"
-        assert not match_message(results, offline.match_id).view.children[2].item.disabled
+        assert not match_buttons(match_message(results, offline.match_id))[2].item.disabled
         assert not restarted.store.jobs()
 
     asyncio.run(run())
@@ -498,6 +515,32 @@ def test_restart_recovers_accepted_send_and_rebuilds_deleted_messages(results):
     asyncio.run(run())
 
 
+def test_match_post_recovers_after_accepted_send_without_pinging_twice(results):
+    async def run():
+        results.input.lose_next_response = True
+        added = await results.add()
+        key = f"match:{added.match_id}"
+        message_id, = results.input.messages
+        assert results.input.pings == [(message_id, TEAM)]
+        assert results.cog.store.post(key)["pages"][0]["message_id"] is None
+
+        restarted = MatchResultsCog(results.client, results.settings)
+        ctx = results.interaction()
+        await restarted.result_edit.callback(restarted, ctx, added.match_id, gegner_team="Neuer Gegner")
+        await restarted.retry_publications()
+        assert list(results.input.messages) == [message_id]
+        assert "Neuer Gegner" in match_card_text(results.input.messages[message_id])
+        assert restarted.store.metadata(f"notify:{key}") is None
+
+        del results.input.messages[message_id]
+        restarted.store.queue(key)
+        await restarted.retry_publications()
+        assert len(results.input.messages) == 1 and message_id not in results.input.messages
+        assert results.input.pings == [(message_id, TEAM)]
+
+    asyncio.run(run())
+
+
 def test_repair_puts_weekly_pages_back_in_discord_order(results):
     async def run():
         for hour in range(10):
@@ -532,7 +575,7 @@ def test_empty_edit_and_invalid_record_do_not_change_posts(results):
             db.execute("UPDATE matches SET scheduled_at = NULL WHERE id = ?", (added.match_id,))
         assert results.cog.store.get_match(int(added.match_id)).local_start.year == 2026
         assert not results.cog.store.jobs()
-        assert results.input.send.await_count == 2
+        assert results.input.send.await_count == 1
         assert len(results.input.pings) == len(results.input.messages) == 1
         results.output.send.assert_awaited_once()
 
@@ -582,14 +625,14 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
             f"#{match.match_id}" for match in (live, soon, awaiting)
         }
 
-        await match_message(results, awaiting.match_id).view.children[2].callback(ctx)
+        await match_buttons(match_message(results, awaiting.match_id))[2].callback(ctx)
         modal = ctx.response.send_modal.await_args.args[0]
         modal.own_score._value = "2"
         modal.opponent_score._value = "0"
         await modal.on_submit(results.interaction())
         soon_message = match_message(results, soon.match_id)
-        assert soon_message.view.children[2].item.disabled
-        await soon_message.view.children[1].callback(ctx)
+        assert match_buttons(soon_message)[2].item.disabled
+        await match_buttons(soon_message)[1].callback(ctx)
         confirmation = ctx.response.send_message.await_args.kwargs
         assert confirmation["ephemeral"]
         cancel = confirmation["view"]
@@ -598,7 +641,7 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         assert results.cog.store.get_match(int(soon.match_id)).status == "scheduled"
         await cancel.confirm.callback(results.interaction())
         await results.cog.retry_publications()
-        assert soon_message.embeds[0].title.endswith("Abgesagt") and soon_message.view is None
+        assert "· Abgesagt**" in match_card_text(soon_message) and not match_buttons(soon_message)
         await results.cog.transfer.callback(
             results.cog, results.interaction(channel_id=20, roles=[STAFF_ROLE_ID]), live.match_id,
             SimpleNamespace(bot=False, id=82, roles=results.interaction().user.roles),

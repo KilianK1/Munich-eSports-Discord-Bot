@@ -165,6 +165,7 @@ class MatchResultsCog(commands.Cog):
             return
 
         team_role = None
+        notify_at = None
         now = self.now()
         try:
             match_id = None
@@ -175,6 +176,9 @@ class MatchResultsCog(commands.Cog):
                 match_id = int(value)
             if action == "add":
                 team_role = self._select_team(interaction, game, fields.pop("mein_team"))
+                role = next(role for role in interaction.user.roles if role.id == team_role)
+                if role.mentionable or interaction.app_permissions.mention_everyone:
+                    notify_at = now
 
             def change(old: Match | None) -> Match:
                 if action == "add":
@@ -215,7 +219,7 @@ class MatchResultsCog(commands.Cog):
                     changes.update(status="completed", own_score=score[0], opponent_score=score[1])
                 return replace(old, **changes)
 
-            match = self.store.change_match(match_id, interaction.user.id, action, change)
+            match = self.store.change_match(match_id, interaction.user.id, action, change, notify_at=notify_at)
         except MatchNotFound:
             await interaction.edit_original_response(content="In diesem Kanal gibt es kein Ergebnis mit dieser ID.")
             return
@@ -231,24 +235,12 @@ class MatchResultsCog(commands.Cog):
         verb = {"add": "angelegt", "delete": "gelöscht", "cancel": "abgesagt", "transfer": "übertragen"}.get(action, "aktualisiert")
         team = discord.utils.escape_mentions(discord.utils.escape_markdown(match.team_display_name))
         confirmation = f"Match `{match.id}` für **{team}** {verb}." if action == "add" else f"Match `{match.id}` {verb}."
+        if team_role is not None and match.scheduled_at > now and notify_at is None:
+            confirmation += " Der Bot darf die Teamrolle nicht erwähnen."
         await interaction.edit_original_response(
             content=f"{confirmation} Die Discord-Nachrichten werden im Hintergrund aktualisiert.",
             allowed_mentions=NO_MENTIONS,
         )
-        if team_role is not None and match.scheduled_at > now:
-            try:
-                role = next(role for role in interaction.user.roles if role.id == team_role)
-                if not role.mentionable and not interaction.app_permissions.mention_everyone:
-                    raise discord.ClientException("Missing permission to mention the selected team role.")
-                channel = await self.calendar.channel(interaction.channel_id)
-                await channel.send(
-                    f"<@&{team_role}> Neues Match #{match.id} eingetragen.",
-                    allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=[discord.Object(id=team_role)], replied_user=False),
-                    delete_after=300,
-                )
-            except discord.DiscordException:
-                logger.exception("Could not notify team role %s about match %s.", team_role, match.id)
-                await interaction.edit_original_response(content=f"{confirmation} Der Teamping konnte nicht bestätigt werden.")
 
     @match_group.command(name="add", description="Trägt ein Match in den Kalender ein")
     @app_commands.describe(

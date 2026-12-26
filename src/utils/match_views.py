@@ -44,10 +44,10 @@ class MatchAction(discord.ui.DynamicItem[discord.ui.Button], template=r"match:(?
         await cog.open_match_action(interaction, self.match_id, self.action)
 
 
-def match_actions(match: Match, now: datetime) -> discord.ui.View | None:
+def match_actions(match: Match, now: datetime) -> discord.ui.ActionRow | None:
     if match.status != "scheduled":
         return None
-    view = discord.ui.View(timeout=None)
+    row = discord.ui.ActionRow()
     for action, label, style in (
         ("edit", "Bearbeiten", discord.ButtonStyle.secondary),
         ("cancel", "Absagen", discord.ButtonStyle.danger),
@@ -55,8 +55,8 @@ def match_actions(match: Match, now: datetime) -> discord.ui.View | None:
     ):
         button = discord.ui.Button(label=label, style=style, custom_id=f"match:{match.id}:{action}",
                                    disabled=action == "result" and match.scheduled_at > now)
-        view.add_item(MatchAction(match.id, action, button))
-    return view
+        row.add_item(MatchAction(match.id, action, button))
+    return row
 
 
 class CancelMatchView(CaptainView):

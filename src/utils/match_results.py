@@ -216,15 +216,26 @@ def page_marker(key: str, index: int) -> str:
 
 @dataclass(frozen=True)
 class PublicationPage:
-    content: str
+    content: str | None
     embeds: tuple[discord.Embed, ...] = ()
-    view: discord.ui.View | None = None
+    view: discord.ui.LayoutView | None = None
+    notify_role: int | None = None
 
     def message_options(self) -> dict:
         return {"content": self.content, "embeds": list(self.embeds), "allowed_mentions": NO_MENTIONS, "view": self.view}
 
 
-def match_page(match: Match, *, live: bool = False, view: discord.ui.View | None = None) -> PublicationPage:
+def match_component_ids(match_id: int) -> tuple[int, int, int]:
+    # Three disjoint ranges encode the 63-bit SQLite ID in Discord's 32-bit component IDs.
+    base = 1 << 21
+    high, remainder = divmod(match_id, base**2)
+    middle, low = divmod(remainder, base)
+    return base + high, 2 * base + middle, 3 * base + low
+
+
+def match_page(
+    match: Match, *, live: bool, upcoming: bool, actions: discord.ui.ActionRow | None, notify_role: int | None,
+) -> PublicationPage:
     status, colour = MATCH_STYLES[match.status]
     if live:
         status = LIVE_LABEL
@@ -234,13 +245,23 @@ def match_page(match: Match, *, live: bool = False, view: discord.ui.View | None
     if match.format:
         details.append(escape(match.format))
     details.extend(match_links(match))
-    description = (
-        f"**{team_pair(match, show_result=True)}**\n\n"
-        f"{WEEKDAYS[start.weekday()]}, {start:%d.%m.%Y} · **{start:%H:%M} Uhr**\n"
-        f"{' · '.join(details)}"
+    container_id, heading_id, details_id = match_component_ids(match.id)
+    heading = f"**{display_game(match)} · {status}**\n**{team_pair(match, show_result=True)}**"
+    if upcoming:
+        heading = f"<@&{match.team_role_id}>\n{heading}"
+    card = discord.ui.Container(
+        discord.ui.TextDisplay(heading, id=heading_id),
+        discord.ui.TextDisplay(
+            f"{WEEKDAYS[start.weekday()]}, {start:%d.%m.%Y} · **{start:%H:%M} Uhr**\n{' · '.join(details)}",
+            id=details_id,
+        ),
+        accent_colour=colour, id=container_id,
     )
-    embed = discord.Embed(title=f"{display_game(match)} · {status}", description=description, colour=colour)
-    return PublicationPage(page_marker(f"match:{match.id}", 0), (embed,), view)
+    if actions is not None:
+        card.add_item(actions)
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(card)
+    return PublicationPage(None, view=view, notify_role=notify_role)
 
 
 def discord_length(text: str) -> int:

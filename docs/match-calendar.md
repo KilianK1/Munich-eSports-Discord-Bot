@@ -6,6 +6,7 @@
 - Gib Gegner, Datum, Uhrzeit und Liga oder Turnier an. Die Felder zeigen Vorschläge. Neue Wettbewerbe und Gegner kannst du direkt eintragen. Stream, Matchseite und Serienformat sind optional. Die Links erscheinen öffentlich im Kalender.
 - Beim Datum kannst du direkt `morgen`, `heute` oder `übermorgen` tippen. Bei der Uhrzeit geht `20:30` genauso wie `2030` oder `20.30`.
 - Nach `/match add` erscheint ein Matchpost im Eingabekanal mit „Bearbeiten“, „Absagen“ und „Ergebnis eintragen“. Die Buttons funktionieren auch nach einem Discord- oder Bot-Neustart. Eine Absage bestätigst du privat. Ab Spielbeginn kannst du die Punktzahl deines Teams und die des Gegners getrennt eintragen.
+- Bei einem neuen, kommenden Match wird die Teamrolle direkt in der Karte erwähnt. Änderungen am Match lösen keinen weiteren Ping aus.
 - `/match list` zeigt deine offenen Matches und verlinkt direkt zu ihren Matchposts. Mit `status`, `team`, `tage_zurueck` und `limit` kannst du die Liste eingrenzen und auch abgeschlossene oder abgesagte Matches finden.
 - Du kannst auch `/match edit`, `/match cancel` und `/match result` verwenden. Mit `-` entfernst du einen optionalen Link oder das Format. Beim Slash-Befehl behalten ausgelassene Felder ihren Wert.
 

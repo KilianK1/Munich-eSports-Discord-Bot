@@ -11,13 +11,15 @@ import discord
 from discord.ext import commands
 
 from matches.storage import FOCUS_KEY, MatchStore
-from utils.match_results import PublicationPage, ResultsSettings, focus_page, match_page, page_marker, week_heading, weekly_pages
+from utils.match_results import (
+    PublicationPage, ResultsSettings, focus_page, match_component_ids, match_page, page_marker, week_heading, weekly_pages,
+)
 from utils.match_views import match_actions
 
 
 logger = logging.getLogger("munich_esports_bot.match_publication")
 SYNC_ERRORS = (OSError, SQLiteError, ValueError, discord.DiscordException)
-DISPLAY_VERSION = "2"
+DISPLAY_VERSION = "3"
 
 
 class DiscordCalendar:
@@ -40,12 +42,16 @@ class DiscordCalendar:
         since = datetime.fromisoformat(page["started_at"]) - timedelta(seconds=10)
         marker = page_marker(key, index)
         heading = week_heading(key.removeprefix("week:")) if key.startswith("week:") else None
+        component_ids = match_component_ids(int(key.removeprefix("match:"))) if key.startswith("match:") else None
         async for message in channel.history(after=since, limit=None):
             if message.author.id != self.bot.user.id:
                 continue
-            content = message.content
+            content = message.content or ""
             if content == marker or content.endswith("\n\n" + marker):
                 return message
+            if component_ids and message.components and isinstance(card := message.components[0], discord.Container):
+                if (card.id, *(item.id for item in card.children[:2])) == component_ids:
+                    return message
             if heading is not None and (
                 (index == 0 and content == heading) or content.startswith(f"{heading}\n\n-# Seite {index + 1}/")
             ):
@@ -58,6 +64,7 @@ class DiscordCalendar:
         pages = post["pages"]
         page = pages[index] if index < len(pages) else None
         payload = publication.message_options()
+        notify = publication.notify_role if page is None or page["message_id"] is None else None
         if page is not None:
             message = await self._tracked_message(channel, page, key, index)
             if message is not None:
@@ -75,6 +82,10 @@ class DiscordCalendar:
             page = {"message_id": None, "nonce": uuid4().hex[:24], "started_at": datetime.now(timezone.utc).isoformat()}
             pages[index:index + 1] = [page]
             self.store.save_post(key, post)
+        if notify is not None:
+            payload["allowed_mentions"] = discord.AllowedMentions(
+                everyone=False, users=False, roles=[discord.Object(id=notify)], replied_user=False,
+            )
         message = await channel.send(**payload, nonce=page["nonce"])
         page["message_id"] = message.id
         self.store.save_post(key, post)
@@ -127,8 +138,14 @@ class DiscordCalendar:
         else:
             match = self.store.get_match(int(identifier))
             channel_id = match.channel_id if match else None
-            contents = [match_page(self.settings.with_current_icon(match), live=match.status_at(now) == "live",
-                                   view=match_actions(match, now))] if match else []
+            contents = []
+            if match is not None:
+                upcoming = match.status == "scheduled" and match.scheduled_at > now
+                notify = upcoming and self.store.metadata(f"notify:{key}") == str(match.team_role_id)
+                contents.append(match_page(
+                    self.settings.with_current_icon(match), live=match.status_at(now) == "live", upcoming=upcoming,
+                    actions=match_actions(match, now), notify_role=match.team_role_id if notify else None,
+                ))
 
         await self._sync_post(key, channel_id, contents)
         self.store.acknowledge(key, revision)

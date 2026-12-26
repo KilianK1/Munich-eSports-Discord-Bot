@@ -127,6 +127,7 @@ class MatchStore(ClubStore):
 
     def change_match(
         self, match_id: int | None, actor_id: int, action: str, change: Callable[[Match | None], Match],
+        *, notify_at: datetime | None = None,
     ) -> Match:
         """Commit the match, audit event and publication jobs in one transaction."""
         with self.session(write=True) as db:
@@ -167,6 +168,8 @@ class MatchStore(ClubStore):
                 details.update(previous_team_role=old.team_role_id, new_team_role=match.team_role_id,
                                previous_owner=old.owner_id, new_owner=match.owner_id)
             self._event(db, match.id, actor_id, action, now, details)
+            if old is None and notify_at is not None and match.scheduled_at > notify_at:
+                self._set_meta(db, f"notify:match:{match.id}", str(match.team_role_id))
             self._enqueue(db, {FOCUS_KEY, f"match:{match.id}", *(f"week:{week}" for week in weeks)})
             return match
 
@@ -226,6 +229,8 @@ class MatchStore(ClubStore):
     def acknowledge(self, key: str, revision: int, *, focus_preview: str | None = None) -> None:
         with self.session(write=True) as db:
             removed = db.execute("DELETE FROM discord_jobs WHERE key = ? AND revision = ?", (key, revision)).rowcount
+            if key.startswith("match:"):
+                self._set_meta(db, f"notify:{key}", None)
             if removed and focus_preview is not None:
                 self._set_meta(db, "focus_preview", focus_preview)
 
