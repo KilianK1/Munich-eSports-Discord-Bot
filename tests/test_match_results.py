@@ -609,7 +609,10 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         assert week_card.description.count(f"**{icon} · Winterliga**\n\n") == 2
 
         focus_page = results.cog.store.post("focus:calendar")["pages"][0]
-        focus_embed = results.output.messages[focus_page["message_id"]].embeds[0]
+        focus_message = results.output.messages[focus_page["message_id"]]
+        focus_embed = focus_message.embeds[0]
+        assert focus_message.content == "## Matchkalender - Live und Demnächst"
+        assert focus_embed.title is None
         focus = {field.name: field.value for field in focus_embed.fields}
         heading = f"**Freitag, 25.12.**\n\n**{icon} · Winterliga**\n\n"
         assert focus["🔴 LIVE"] == heading + "⚔️ **München – Live Team**\n⏰ 16:30 · [Stream](https://example.com/live)"
@@ -669,7 +672,7 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         assert [event["action"] for event in store.events()[-4:]] == ["result", "cancel", "transfer", "result"]
         assert "Abgesagt" in content(results.output)
         assert "🔴 LIVE" not in content(results.output)
-        assert "Matchkalender · Live" not in content(results.output)
+        assert not store.post("focus:calendar")
 
     asyncio.run(run())
 
@@ -713,8 +716,17 @@ def test_focus_stays_below_appended_and_reordered_week_posts(results):
     async def run():
         await results.add(datum="25.12.26", uhrzeit="20:00")
         store = results.cog.store
-        focus_id = store.post("focus:calendar")["pages"][0]["message_id"]
+        post = store.post("focus:calendar")
+        focus_id = post["pages"][0]["message_id"]
         focus_content = results.output.messages[focus_id].embeds[0].to_dict()
+        # A previous bot version may have sent the focus post without saving its Discord ID.
+        results.output.messages[focus_id].content = "-# Matchkalender · Live und demnächst"
+        post["pages"][0]["message_id"] = None
+        store.save_post("focus:calendar", post)
+        store.queue("focus:calendar")
+        await results.cog.retry_publications()
+        assert store.post("focus:calendar")["pages"][0]["message_id"] == focus_id
+        assert results.output.messages[focus_id].content == "## Matchkalender - Live und Demnächst"
 
         for date in ("04.01.27", "31.12.26"):
             await results.add(datum=date)

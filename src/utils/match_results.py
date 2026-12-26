@@ -212,7 +212,7 @@ def page_marker(key: str, index: int) -> str:
     if kind == "match":
         return f"-# Ergebnis-ID: `{identifier}`"
     if kind == "focus":
-        return "-# Matchkalender · Live und demnächst"
+        return "## Matchkalender - Live und Demnächst"
     return f"-# Wochenübersicht {identifier} · Seite {index + 1}"
 
 
@@ -358,7 +358,7 @@ def focus_page(matches: list[Match], now: datetime) -> PublicationPage | None:
         if status in groups and (status != "scheduled" or match.scheduled_at <= horizon):
             groups[status].append(match)
 
-    embed = discord.Embed(title="Live und demnächst", colour=CALENDAR_COLOUR)
+    embed = discord.Embed(colour=CALENDAR_COLOUR)
     for status, label in (("live", LIVE_LABEL), ("scheduled", "Demnächst")):
         if groups[status]:
             embed.add_field(name=label, value=focus_section(groups[status]), inline=False)

@@ -53,6 +53,8 @@ class DiscordCalendar:
             content = message.content or ""
             if content == marker or content.endswith("\n\n" + marker):
                 return message
+            if key == FOCUS_KEY and content == "-# Matchkalender · Live und demnächst":
+                return message
             if component_ids and message.components and isinstance(card := message.components[0], discord.Container):
                 if (card.id, *(item.id for item in card.children[:2])) == component_ids:
                     return message
@@ -210,7 +212,7 @@ class DiscordCalendar:
         revision = self.store.jobs().get(FOCUS_KEY)
         matches = self.store.list_matches(scheduled_only=True)
         focus = focus_page([self.settings.with_current_icon(match) for match in matches], now)
-        preview = json.dumps(focus.embeds[0].to_dict(), sort_keys=True) if focus else ""
+        preview = json.dumps([focus.content, focus.embeds[0].to_dict()], sort_keys=True) if focus else ""
         channel_id = self.settings.output_channel_id
         repost = focus is not None and self._focus_before_weeks(channel_id)
         if revision is None:
