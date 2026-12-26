@@ -11,7 +11,7 @@ import discord
 from discord.ext import commands
 
 from matches.storage import FOCUS_KEY, MatchStore
-from utils.match_results import PublicationPage, ResultsSettings, focus_page, match_page, page_marker, weekly_pages
+from utils.match_results import PublicationPage, ResultsSettings, focus_page, match_page, page_marker, week_heading, weekly_pages
 
 
 logger = logging.getLogger("munich_esports_bot.match_publication")
@@ -31,14 +31,21 @@ class DiscordCalendar:
         return channel
 
     async def _tracked_message(
-        self, channel: discord.TextChannel, page: dict, marker: str,
+        self, channel: discord.TextChannel, page: dict, key: str, index: int,
     ) -> discord.Message | discord.PartialMessage | None:
         if page["message_id"] is not None:
             return channel.get_partial_message(page["message_id"])
         since = datetime.fromisoformat(page["started_at"]) - timedelta(seconds=10)
+        marker = page_marker(key, index)
+        heading = week_heading(key.removeprefix("week:")) if key.startswith("week:") else None
         async for message in channel.history(after=since, limit=None):
-            if message.author.id == self.bot.user.id and (
-                message.content == marker or message.content.endswith("\n\n" + marker)
+            if message.author.id != self.bot.user.id:
+                continue
+            content = message.content
+            if content == marker or content.endswith("\n\n" + marker):
+                return message
+            if heading is not None and (
+                (index == 0 and content == heading) or content.startswith(f"{heading}\n\n-# Seite {index + 1}/")
             ):
                 return message
         return None
@@ -50,7 +57,7 @@ class DiscordCalendar:
         page = pages[index] if index < len(pages) else None
         payload = publication.message_options()
         if page is not None:
-            message = await self._tracked_message(channel, page, page_marker(key, index))
+            message = await self._tracked_message(channel, page, key, index)
             if message is not None:
                 try:
                     await message.edit(**payload)
@@ -79,7 +86,7 @@ class DiscordCalendar:
             await self._write_page(channel, key, post, index, content)
         while len(pages) > len(contents):
             with suppress(discord.NotFound):
-                message = await self._tracked_message(channel, pages[-1], page_marker(key, len(pages) - 1))
+                message = await self._tracked_message(channel, pages[-1], key, len(pages) - 1)
                 if message is not None:
                     await message.delete()
             pages.pop()
@@ -130,6 +137,38 @@ class DiscordCalendar:
                 if ordered:
                     break
 
+    def _calendar_reorder_start(self) -> str | None:
+        last_message_id = 0
+        for week, messages in self.store.week_message_ids(self.settings.output_channel_id).items():
+            if any(message_id is None for message_id in messages):
+                return None
+            ids = [message_id for message_id in messages if message_id is not None]
+            if not ids:
+                continue
+            # Keep the longest chronological prefix and re-create later weeks at the end.
+            if min(ids) < last_message_id:
+                return week
+            last_message_id = max(ids)
+        return None
+
+    async def _rebuild_weeks(self) -> None:
+        if self.store.metadata("rebuild") == "remove":
+            first_week = self.store.metadata("rebuild_from") or ""
+            try:
+                for key in self.store.post_keys(channel_id=self.settings.output_channel_id):
+                    if key.startswith("week:") and key.removeprefix("week:") >= first_week:
+                        post = self.store.post(key)
+                        if post:
+                            await self._remove_post(key, post)
+                self.store.set_rebuild("publish")
+            except SYNC_ERRORS:
+                logger.exception("Could not finish removing old calendar weeks. The rebuild remains queued.")
+                return
+        weeks = {key: revision for key, revision in self.store.jobs().items() if key.startswith("week:")}
+        await self._flush(weeks, None, "", ordered=True)
+        if not any(key.startswith("week:") for key in self.store.jobs()):
+            self.store.set_rebuild(None)
+
     async def publish_pending(self, now: datetime) -> None:
         # Capture the revision before building the focus text. If a match changes
         # during a Discord request, acknowledging the old revision leaves new work queued.
@@ -139,24 +178,15 @@ class DiscordCalendar:
         if FOCUS_KEY not in jobs and preview != (self.store.metadata("focus_preview") or ""):
             self.store.queue(FOCUS_KEY)
             jobs = self.store.jobs()
-        rebuild = self.store.metadata("rebuild")
-        if rebuild == "remove":
-            try:
-                for key in self.store.post_keys():
-                    if key.startswith("week:"):
-                        await self._remove_post(key, self.store.post(key))
-                self.store.set_rebuild("publish")
-            except SYNC_ERRORS:
-                logger.exception("Could not finish removing old calendar weeks. The rebuild remains queued.")
-                await self._flush({key: version for key, version in jobs.items() if not key.startswith("week:")}, focus, preview)
-                return
-        if rebuild:
-            weeks = {key: revision for key, revision in jobs.items() if key.startswith("week:")}
-            await self._flush(weeks, focus, preview, ordered=True)
-            if not any(key.startswith("week:") for key in self.store.jobs()):
-                self.store.set_rebuild(None)
-            jobs = {key: revision for key, revision in jobs.items() if key not in weeks}
+        if self.store.metadata("rebuild"):
+            await self._rebuild_weeks()
+            jobs = {key: revision for key, revision in jobs.items() if not key.startswith("week:")}
         await self._flush(jobs, focus, preview)
+        if not self.store.metadata("rebuild") and not any(key.startswith("week:") for key in self.store.jobs()):
+            first_week = self._calendar_reorder_start()
+            if first_week is not None:
+                self.store.request_calendar_reorder(first_week)
+                await self._rebuild_weeks()
 
     def message_deleted(self, payload: discord.RawMessageDeleteEvent) -> bool:
         if payload.guild_id != self.settings.guild_id or (

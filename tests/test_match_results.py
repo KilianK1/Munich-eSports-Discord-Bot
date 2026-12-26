@@ -336,6 +336,9 @@ def test_parallel_adds_are_sorted_and_weekly_pages_shrink(results):
         ))
         pages = list(results.output.messages.values())
         assert len(pages) > 1
+        assert [page.content.splitlines()[-1] for page in pages] == [
+            f"-# Seite {i}/{len(pages)}" for i in range(1, len(pages) + 1)
+        ]
         assert all(len(page.embeds) == 1 for page in pages)
         assert all(len(page.embeds[0].description.encode("utf-16-le")) // 2 <= 4096 for page in pages)
         assert all(page.embeds[0].description.startswith("### Donnerstag, 31.12.\n\n**VALORANT · Liga ") for page in pages)
@@ -346,6 +349,7 @@ def test_parallel_adds_are_sorted_and_weekly_pages_shrink(results):
             await results.cog.result_delete.callback(results.cog, results.interaction(roles=[STAFF_ROLE_ID]), match.match_id, True)
         await results.cog.retry_publications()
         assert len(results.output.messages) == 1
+        assert "Seite" not in next(iter(results.output.messages.values())).content
         assert "Team 00" in content(results.output)
 
     asyncio.run(run())
@@ -385,6 +389,7 @@ def test_restart_recovers_accepted_send_and_rebuilds_deleted_messages(results):
         assert len(results.output.messages) == 1
         assert not restarted.store.jobs()
         results.output.send.assert_awaited_once()
+        assert "Seite" not in next(iter(results.output.messages.values())).content
 
         missing = next(iter(results.output.messages))
         del results.output.messages[missing]
@@ -415,7 +420,7 @@ def test_repair_puts_weekly_pages_back_in_discord_order(results):
         await results.cog.result_sync.callback(results.cog, ctx, "2026-W53")
         await results.cog.retry_publications()
         fixed = [msg.content for msg in results.output.messages.values() if "KW 53/2026" in msg.content]
-        assert [page.splitlines()[-1].split()[-1] for page in fixed] == [str(i + 1) for i in range(len(pages))]
+        assert [page.splitlines()[-1] for page in fixed] == [f"-# Seite {i}/{len(pages)}" for i in range(1, len(pages) + 1)]
         other_message.edit.assert_not_awaited()
 
     asyncio.run(run())
@@ -505,12 +510,29 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
     asyncio.run(run())
 
 
+def test_backdated_week_automatically_reorders_only_the_needed_weeks(results):
+    async def run():
+        await results.add(datum="14.12.26")
+        await results.add(datum="04.01.27")
+        initial = results.cog.store.week_message_ids(20)
+        await results.add(datum="31.12.26")
+
+        final = results.cog.store.week_message_ids(20)
+        assert final["2026-W51"] == initial["2026-W51"]
+        assert final["2027-W01"] != initial["2027-W01"]
+        assert final["2026-W51"][0] < final["2026-W53"][0] < final["2027-W01"][0]
+        assert initial["2027-W01"][0] not in results.output.messages
+        assert not results.cog.store.jobs() and results.cog.store.metadata("rebuild_from") is None
+
+    asyncio.run(run())
+
+
 def test_rebuild_keeps_week_order_after_restart(results):
     async def run():
         await results.add(datum="04.01.27")
         await results.add(datum="31.12.26")
         original_order = [msg.content.splitlines()[0] for msg in results.output.messages.values()]
-        assert "KW 01/2027" in original_order[0]
+        assert "KW 53/2026" in original_order[0]
         results.output.lose_next_response = True
 
         ctx = results.interaction(channel_id=20, roles=[STAFF_ROLE_ID])
@@ -525,7 +547,7 @@ def test_rebuild_keeps_week_order_after_restart(results):
         assert not restarted.store.jobs() and restarted.store.metadata("rebuild") is None
         assert restarted.store.events()[-1]["action"] == "calendar_rebuild"
         repaired_order = [msg.content.splitlines()[0] for msg in results.output.messages.values()]
-        assert repaired_order == list(reversed(original_order))
+        assert repaired_order == original_order
 
     asyncio.run(run())
 

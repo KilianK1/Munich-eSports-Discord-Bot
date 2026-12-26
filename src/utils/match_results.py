@@ -237,12 +237,14 @@ def discord_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
+def week_heading(week: str) -> str:
     year, number = week.split("-W")
     first = date.fromisocalendar(int(year), int(number), 1)
     last = first + timedelta(days=min(6, (date.max - first).days))
-    heading = f"## Matchkalender · KW {number}/{year}\n{first:%d.%m.} – {last:%d.%m.%Y} · Deutsche Ortszeit"
-    key = f"week:{week}"
+    return f"## Matchkalender · KW {number}/{year}\n{first:%d.%m.} – {last:%d.%m.%Y} · Deutsche Ortszeit"
+
+
+def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
     groups: dict[tuple[date, str, str], list[Match]] = {}
     for match in matches:
         group_key = match.local_start.date(), match.game, match.league.casefold()
@@ -271,12 +273,14 @@ def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
         previous_day = day
     if body:
         bodies.append(body)
+    heading = week_heading(week)
+    total = len(bodies)
     return [
         PublicationPage(
-            heading + "\n\n" + page_marker(key, index),
+            heading if total == 1 else f"{heading}\n\n-# Seite {index}/{total}",
             (discord.Embed(description=body, colour=CALENDAR_COLOUR),),
         )
-        for index, body in enumerate(bodies)
+        for index, body in enumerate(bodies, start=1)
     ]
 
 

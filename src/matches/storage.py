@@ -177,10 +177,23 @@ class MatchStore(ClubStore):
                 ids = db.execute("SELECT id FROM matches WHERE calendar_week = ? AND status != 'deleted'", (week,))
                 self._enqueue(db, (FOCUS_KEY, f"week:{week}", *(f"match:{row[0]}" for row in ids)))
             elif self._meta(db, "rebuild") is None:
-                weeks = db.execute("SELECT DISTINCT calendar_week FROM matches WHERE status != 'deleted'")
-                self._enqueue(db, (FOCUS_KEY, *(f"week:{row[0]}" for row in weeks)))
-                self._set_meta(db, "rebuild", "remove")
+                self._queue_calendar_rebuild(db)
+                self._enqueue(db, (FOCUS_KEY,))
                 self._event(db, None, actor_id, "calendar_rebuild", datetime.now(timezone.utc), {})
+
+    def request_calendar_reorder(self, first_week: str) -> None:
+        with self.session(write=True) as db:
+            if self._meta(db, "rebuild") is None:
+                self._queue_calendar_rebuild(db, first_week)
+
+    def _queue_calendar_rebuild(self, db: sqlite3.Connection, first_week: str | None = None) -> None:
+        weeks = db.execute(
+            "SELECT DISTINCT calendar_week FROM matches WHERE status != 'deleted' AND calendar_week >= ?",
+            (first_week or "",),
+        )
+        self._enqueue(db, (f"week:{row[0]}" for row in weeks))
+        self._set_meta(db, "rebuild_from", first_week)
+        self._set_meta(db, "rebuild", "remove")
 
     def jobs(self) -> dict[str, int]:
         with self.session() as db:
@@ -199,6 +212,8 @@ class MatchStore(ClubStore):
     def set_rebuild(self, phase: str | None) -> None:
         with self.session(write=True) as db:
             self._set_meta(db, "rebuild", phase)
+            if phase is None:
+                self._set_meta(db, "rebuild_from", None)
 
     def post(self, key: str) -> dict | None:
         with self.session() as db:
@@ -212,6 +227,14 @@ class MatchStore(ClubStore):
             else:
                 rows = db.execute("SELECT key FROM discord_posts")
             return [row[0] for row in rows]
+
+    def week_message_ids(self, channel_id: int) -> dict[str, list[int | None]]:
+        with self.session() as db:
+            rows = db.execute(
+                "SELECT key, pages FROM discord_posts WHERE channel_id = ? AND key GLOB 'week:*' ORDER BY key",
+                (str(channel_id),),
+            )
+            return {key.removeprefix("week:"): [page["message_id"] for page in json.loads(pages)] for key, pages in rows}
 
     @staticmethod
     def _save_post(db: sqlite3.Connection, key: str, post: dict) -> None:

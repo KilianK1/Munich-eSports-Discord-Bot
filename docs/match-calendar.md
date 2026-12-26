@@ -11,6 +11,7 @@
 ## Für die Matchverwaltung
 
 - Mit `/match admin-edit` kannst du Details und Punktzahlen berichtigen. Mit `/match transfer` übergibst du ein Match an einen Captain desselben Teams. `/match admin-delete` blendet einen Fehleintrag nach Bestätigung aus.
+- Wenn eine nachgetragene Woche die Reihenfolge ändert, sortiert der Bot die Wochenposts automatisch. Betroffene Wochen erscheinen als neue Nachrichten und bekommen neue Links.
 - Mit `/match-calendar refresh` reparierst du eine Woche. Mit `/match-calendar rebuild` und `bestaetigen: Ja` setzt du die Wochenposts chronologisch neu. Ihre Nachrichtenlinks können sich ändern.
 - Der Bot bestätigt das Speichern direkt. Kalender und Eingabekanal werden danach aktualisiert. Wenn der Kalender länger veraltet bleibt, prüfe die Kanalrechte und das Bot-Protokoll.
 
