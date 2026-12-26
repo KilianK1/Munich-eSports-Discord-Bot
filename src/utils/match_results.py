@@ -176,8 +176,10 @@ def display_game(match: Match) -> str:
     return f"{match.game_icon} {GAME_LABELS.get(match.game, match.game)}".strip()
 
 
-def team_pair(match: Match, name_limit: int | None = None, *, show_result: bool = False) -> str:
-    own, opponent = (discord.utils.escape_markdown(name[:name_limit]) for name in (match.team_display_name, match.opponent))
+def team_pair(match: Match, name_limit: int | None = None, *, show_result: bool = False, mention_team: bool = False) -> str:
+    escape = discord.utils.escape_markdown
+    own = f"<@&{match.team_role_id}>" if mention_team else escape(match.team_display_name[:name_limit])
+    opponent = escape(match.opponent[:name_limit])
     if show_result and match.status == "completed" and match.score_text:
         return f"{own} {match.score_text} {opponent}"
     return f"{own} – {opponent}"
@@ -192,7 +194,7 @@ def match_links(match: Match) -> list[str]:
     return links
 
 
-def match_block(match: Match, *, live: bool) -> str:
+def match_block(match: Match, *, live: bool, links: Collection[str], name_limit: int | None = None) -> str:
     escape = discord.utils.escape_markdown
     timing = [f"⏰ {match.local_start:%H:%M}"]
     if match.format:
@@ -201,8 +203,8 @@ def match_block(match: Match, *, live: bool) -> str:
         timing.append("**Abgesagt**")
     elif live and match.status == "scheduled":
         timing.append(LIVE_LABEL)
-    timing.extend(match_links(match))
-    return f"⚔️ **{team_pair(match, show_result=True)}**\n{' · '.join(timing)}"
+    timing.extend(links)
+    return f"⚔️ **{team_pair(match, name_limit, show_result=True)}**\n{' · '.join(timing)}"
 
 
 def page_marker(key: str, index: int) -> str:
@@ -234,7 +236,7 @@ def match_component_ids(match_id: int) -> tuple[int, int, int]:
 
 
 def match_page(
-    match: Match, *, live: bool, upcoming: bool, actions: discord.ui.ActionRow | None, notify_role: int | None,
+    match: Match, *, live: bool, mention_team: bool, actions: discord.ui.ActionRow | None, notify_role: int | None,
 ) -> PublicationPage:
     status, colour = MATCH_STYLES[match.status]
     if live:
@@ -246,9 +248,8 @@ def match_page(
         details.append(escape(match.format))
     details.extend(match_links(match))
     container_id, heading_id, details_id = match_component_ids(match.id)
-    heading = f"**{display_game(match)} · {status}**\n**{team_pair(match, show_result=True)}**"
-    if upcoming:
-        heading = f"<@&{match.team_role_id}>\n{heading}"
+    pairing = team_pair(match, show_result=True, mention_team=mention_team)
+    heading = f"**{display_game(match)} · {status}**\n**{pairing}**"
     card = discord.ui.Container(
         discord.ui.TextDisplay(heading, id=heading_id),
         discord.ui.TextDisplay(
@@ -275,7 +276,10 @@ def week_heading(week: str) -> str:
     return f"## Matchkalender · KW {number}/{year}\n{first:%d.%m.} – {last:%d.%m.%Y} · Deutsche Ortszeit"
 
 
-def weekly_pages(week: str, matches: list[Match], *, live_ids: Collection[int] = ()) -> list[PublicationPage]:
+def calendar_bodies(
+    matches: list[Match], *, live_ids: Collection[int] = (), compact: bool = False,
+    links: dict[int, list[str]] | None = None,
+) -> list[str]:
     groups: dict[tuple[date, str, str], list[Match]] = {}
     for match in matches:
         group_key = match.local_start.date(), match.game, match.league.casefold()
@@ -288,12 +292,16 @@ def weekly_pages(week: str, matches: list[Match], *, live_ids: Collection[int] =
     for entries in groups.values():
         lead_match = entries[0]
         day = lead_match.local_start.date()
-        day_heading = f"### {WEEKDAYS[day.weekday()]}, {day:%d.%m.}\n\n"
+        date_label = f"{WEEKDAYS[day.weekday()]}, {day:%d.%m.}"
+        day_heading = f"**{date_label}**\n\n" if compact else f"### {date_label}\n\n"
         game = lead_match.game_icon or escape(display_game(lead_match))
         competition_heading = f"**{game} · {escape(lead_match.league)}**\n\n"
         prefix = competition_heading if day == previous_day else day_heading + competition_heading
         for match in entries:
-            block = match_block(match, live=match.id in live_ids)
+            block = match_block(
+                match, live=match.id in live_ids, name_limit=45 if compact else None,
+                links=match_links(match) if links is None else links.get(match.id, ()),
+            )
             section = prefix + block
             description = f"{body}\n\n{section}" if body else section
             if body and discord_length(description) > 4096:
@@ -304,6 +312,11 @@ def weekly_pages(week: str, matches: list[Match], *, live_ids: Collection[int] =
         previous_day = day
     if body:
         bodies.append(body)
+    return bodies
+
+
+def weekly_pages(week: str, matches: list[Match], *, live_ids: Collection[int] = ()) -> list[PublicationPage]:
+    bodies = calendar_bodies(matches, live_ids=live_ids)
     heading = week_heading(week)
     total = len(bodies)
     return [
@@ -313,6 +326,28 @@ def weekly_pages(week: str, matches: list[Match], *, live_ids: Collection[int] =
         )
         for index, body in enumerate(bodies, start=1)
     ]
+
+
+def focus_section(matches: list[Match]) -> str:
+    shown = matches[:2]
+    while True:
+        remaining_count = len(matches) - len(shown)
+        suffix = f"\n\nWeitere Matches: {remaining_count}" if remaining_count else ""
+        body, = calendar_bodies(shown, compact=True, links={})
+        remaining = 1024 - discord_length(body + suffix)
+        if remaining >= 0 or len(shown) == 1:
+            break
+        shown.pop()
+
+    links: dict[int, list[str]] = {}
+    for match in shown:
+        for link in match_links(match):
+            length = discord_length(f" · {link}")
+            if length <= remaining:
+                links.setdefault(match.id, []).append(link)
+                remaining -= length
+    body, = calendar_bodies(shown, compact=True, links=links)
+    return body + suffix
 
 
 def focus_page(matches: list[Match], now: datetime) -> PublicationPage | None:
@@ -325,19 +360,6 @@ def focus_page(matches: list[Match], now: datetime) -> PublicationPage | None:
 
     embed = discord.Embed(title="Live und demnächst", colour=CALENDAR_COLOUR)
     for status, label in (("live", LIVE_LABEL), ("scheduled", "Demnächst")):
-        matches = groups[status]
-        if not matches:
-            continue
-        lines = []
-        for match in matches[:2]:
-            game = display_game(match)
-            lines.append(f"**{match.local_start:%d.%m. · %H:%M Uhr}** · {game}\n{team_pair(match, name_limit=45)} · #{match.id}")
-        if len(matches) > 2:
-            lines.append(f"Weitere Matches: {len(matches) - 2}")
-        for index, match in enumerate(matches[:2]):
-            for link in match_links(match):
-                addition = f" · {link}"
-                if discord_length("\n\n".join(lines) + addition) <= 1024:
-                    lines[index] += addition
-        embed.add_field(name=label, value="\n\n".join(lines), inline=False)
+        if groups[status]:
+            embed.add_field(name=label, value=focus_section(groups[status]), inline=False)
     return PublicationPage(page_marker("focus:calendar", 0), (embed,)) if embed.fields else None

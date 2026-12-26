@@ -36,7 +36,7 @@ def results(tmp_path, monkeypatch):
             return cls.instant.astimezone(tz)
 
     monkeypatch.setattr("cogs.match_results.datetime", TestClock)
-    guild_roles = {}
+    guild_roles = {role: SimpleNamespace(id=role, name=str(role), mentionable=True) for role in (TEAM, RL_TEAM)}
     guild = SimpleNamespace(id=GUILD_ID, get_role=guild_roles.get)
     author = SimpleNamespace(id=999)
     next_message_id = iter(range(1000, 10000))
@@ -98,7 +98,8 @@ def results(tmp_path, monkeypatch):
     input_channel.permissions_for.return_value = SimpleNamespace(view_channel=True)
     other_input.permissions_for.return_value = SimpleNamespace(view_channel=False)
     guild.get_channel = {10: input_channel, 11: other_input, 20: output_channel}.get
-    client = SimpleNamespace(user=author, get_channel=guild.get_channel)
+    client = SimpleNamespace(user=author, get_channel=guild.get_channel,
+                             get_guild=lambda guild_id: guild if guild.id == guild_id else None)
     settings = ResultsSettings(GUILD_ID, 20, {10: "VAL", 11: "RL"}, tmp_path / "data" / "results.sqlite",
                                CAPTAIN, frozenset({STAFF_ROLE_ID}))
     cog = MatchResultsCog(client, settings)
@@ -242,6 +243,7 @@ def test_team_selection_and_archive_survive_rename_and_delete(results):
         store = results.cog.store
         academy = dict(department="VAL", name="Academy", role=52, voice=72, texts=[82])
         store.save_team("52", academy)
+        results.guild_roles[52] = SimpleNamespace(id=52, name="Academy", mentionable=True)
         unauthorized = await results.add(results.interaction(roles=[TEAM]))
         assert "Captain-Rolle" in reply(unauthorized)
         ambiguous = await results.add(results.interaction(roles=[CAPTAIN, TEAM, 52]))
@@ -256,11 +258,14 @@ def test_team_selection_and_archive_survive_rename_and_delete(results):
         store.save_team("52", {**academy, "name": "Neuer Teamname"})
         await results.cog.retry_publications()
         assert "Neuer Teamname" in content(results.output)
-        assert "Neuer Teamname" in content(results.input)
+        assert "<@&52> – Gegner" in content(results.input)
         store.retire_team("52")
+        del results.guild_roles[52]
         store.save_team("54", {**academy, "name": "Neuer Teamname", "role": 54})
         store.request_calendar(42, None)
         await results.cog.retry_publications()
+        assert "Neuer Teamname – Gegner" in content(results.input)
+        assert "<@&52>" not in content(results.input)
         assert "Neuer Teamname" in content(results.output)
         assert not store.list_matches(team_role_id=54)
         assert not await results.cog.team_autocomplete(results.interaction(roles=[CAPTAIN, 52]), "")
@@ -577,6 +582,9 @@ def test_empty_edit_and_invalid_record_do_not_change_posts(results):
         assert not results.cog.store.jobs()
         assert results.input.send.await_count == 1
         assert len(results.input.pings) == len(results.input.messages) == 1
+        match_card = match_card_text(match_message(results, added.match_id))
+        assert f"**<@&{TEAM}> – Gegner**" in match_card
+        assert match_card.count(f"<@&{TEAM}>") == 1 and "München" not in match_card
         results.output.send.assert_awaited_once()
 
     asyncio.run(run())
@@ -588,7 +596,8 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         results.cog.settings = results.cog.calendar.settings = replace(results.settings, game_icons={"VAL": icon})
         live = await results.add(gegner_team="Live Team", datum="25.12.26", uhrzeit="16:30",
                                  stream_link="https://example.com/live")
-        soon = await results.add(gegner_team="Soon Team", datum="2026-12-25", uhrzeit="20:00")
+        soon = await results.add(gegner_team="Soon Team", datum="2026-12-25", uhrzeit="20:00", format="BO3",
+                                 match_link="https://example.com/soon")
         awaiting = await results.add(gegner_team="Past Team", datum="25.12.26", uhrzeit="10:00")
         await results.add(results.interaction(user_id=82), gegner_team="Anderes Team", datum="26.12.26", uhrzeit="20:00")
 
@@ -602,10 +611,11 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         focus_page = results.cog.store.post("focus:calendar")["pages"][0]
         focus_embed = results.output.messages[focus_page["message_id"]].embeds[0]
         focus = {field.name: field.value for field in focus_embed.fields}
-        assert "Live Team" in focus["🔴 LIVE"]
-        assert icon in focus["🔴 LIVE"]
-        assert "[Stream](https://example.com/live)" in focus["🔴 LIVE"]
-        assert "Soon Team" in focus["Demnächst"]
+        heading = f"**Freitag, 25.12.**\n\n**{icon} · Winterliga**\n\n"
+        assert focus["🔴 LIVE"] == heading + "⚔️ **München – Live Team**\n⏰ 16:30 · [Stream](https://example.com/live)"
+        soon_block = "⚔️ **München – Soon Team**\n⏰ 20:00 · BO3 · [Matchseite](https://example.com/soon)"
+        assert focus["Demnächst"] == heading + soon_block
+        assert soon_block in week_card.description
         assert set(focus) == {"🔴 LIVE", "Demnächst"}
         assert all("Past Team" not in value and "Anderes Team" not in value for value in focus.values())
         del results.output.messages[focus_page["message_id"]]
@@ -660,6 +670,24 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         assert "Abgesagt" in content(results.output)
         assert "🔴 LIVE" not in content(results.output)
         assert "Matchkalender · Live" not in content(results.output)
+
+    asyncio.run(run())
+
+
+def test_focus_groups_matches_and_respects_discord_field_limit(results):
+    async def run():
+        long_url = "https://example.com/" + "x" * 270
+        for hour in (20, 21, 22):
+            await results.add(publish=False, datum="25.12.26", uhrzeit=f"{hour}:00", gegner_team=f"Team {hour}",
+                              stream_link=long_url, match_link=long_url)
+        await results.cog.retry_publications()
+
+        focus_id = results.cog.store.post("focus:calendar")["pages"][0]["message_id"]
+        field, = results.output.messages[focus_id].embeds[0].fields
+        assert len(field.value.encode("utf-16-le")) // 2 <= 1024
+        assert field.value.count("**VALORANT · Winterliga**") == 1
+        assert "⏰ 20:00 · [Stream]" in field.value and "⚔️ **München – Team 21**\n⏰ 21:00" in field.value
+        assert field.value.endswith("Weitere Matches: 1")
 
     asyncio.run(run())
 

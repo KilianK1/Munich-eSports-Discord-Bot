@@ -19,7 +19,7 @@ from utils.match_views import match_actions
 
 logger = logging.getLogger("munich_esports_bot.match_publication")
 SYNC_ERRORS = (OSError, SQLiteError, ValueError, discord.DiscordException)
-DISPLAY_VERSION = "3"
+DISPLAY_VERSION = "4"
 
 
 class DiscordCalendar:
@@ -27,6 +27,10 @@ class DiscordCalendar:
         self.bot = bot
         self.settings = settings
         self.store = store
+
+    def _has_team_role(self, role_id: int) -> bool:
+        guild = self.bot.get_guild(self.settings.guild_id)
+        return guild is not None and guild.get_role(role_id) is not None
 
     async def channel(self, channel_id: int) -> discord.TextChannel:
         channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
@@ -140,10 +144,10 @@ class DiscordCalendar:
             channel_id = match.channel_id if match else None
             contents = []
             if match is not None:
-                upcoming = match.status == "scheduled" and match.scheduled_at > now
-                notify = upcoming and self.store.metadata(f"notify:{key}") == str(match.team_role_id)
+                mention_team = match.status == "scheduled" and match.scheduled_at > now and self._has_team_role(match.team_role_id)
+                notify = mention_team and self.store.metadata(f"notify:{key}") == str(match.team_role_id)
                 contents.append(match_page(
-                    self.settings.with_current_icon(match), live=match.status_at(now) == "live", upcoming=upcoming,
+                    self.settings.with_current_icon(match), live=match.status_at(now) == "live", mention_team=mention_team,
                     actions=match_actions(match, now), notify_role=match.team_role_id if notify else None,
                 ))
 
@@ -225,9 +229,12 @@ class DiscordCalendar:
         live = {match.id: match.calendar_week for match in matches
                 if match.id is not None and match.status_at(now) == "live"}
         live_ids = set(live)
-        started = {str(match.id) for match in matches if match.scheduled_at <= now}
+        match_states = {
+            str(match.id): "started" if match.scheduled_at <= now else "role_mention"
+            for match in matches if match.scheduled_at <= now or self._has_team_role(match.team_role_id)
+        }
         self.store.refresh_calendar_display(
-            self.settings.game_icons or {}, {str(match_id): week for match_id, week in live.items()}, started, DISPLAY_VERSION,
+            self.settings.game_icons or {}, {str(match_id): week for match_id, week in live.items()}, match_states, DISPLAY_VERSION,
         )
         jobs = {key: revision for key, revision in self.store.jobs().items() if key != FOCUS_KEY}
         if self.store.metadata("rebuild"):
