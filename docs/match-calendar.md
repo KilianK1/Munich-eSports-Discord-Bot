@@ -8,6 +8,8 @@
 - Öffne `/match list`, um deine offenen Matches zu sehen. Ab Spielbeginn kannst du das Ergebnis über „Ergebnis eintragen“ oder `/match result` melden. Gib die Punktzahl deines Teams und die des Gegners getrennt ein.
 - Über `/match edit` und `/match cancel` änderst du einen Termin oder sagst ihn ab. Mit `-` entfernst du einen optionalen Link oder das Format. Ausgelassene Felder behalten ihren Wert.
 
+Unter den Wochenposts zeigt „Live und demnächst“ laufende Matches und Starts in den nächsten 24 Stunden. Offene Ergebnisse findest du in deiner privaten Matchliste.
+
 ## Für die Matchverwaltung
 
 - Mit `/match admin-edit` kannst du Details und Punktzahlen berichtigen. Mit `/match transfer` übergibst du ein Match an einen Captain desselben Teams. `/match admin-delete` blendet einen Fehleintrag nach Bestätigung aus.

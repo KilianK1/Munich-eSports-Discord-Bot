@@ -106,32 +106,33 @@ class DiscordCalendar:
                 await self._sync_pages(key, post, [])
         self.store.save_post(key, None)
 
-    async def _publish(self, key: str, revision: int, focus: PublicationPage | None, preview: str) -> None:
+    async def _sync_post(
+        self, key: str, channel_id: int | None, contents: list[PublicationPage], *, repost: bool = False,
+    ) -> None:
+        post = self.store.post(key)
+        if post and (repost or not contents or post["channel_id"] != channel_id):
+            await self._remove_post(key, post)
+            post = None
+        if contents:
+            await self._sync_pages(key, post or {"channel_id": channel_id, "pages": []}, contents)
+
+    async def _publish(self, key: str, revision: int) -> None:
         kind, identifier = key.split(":", 1)
         channel_id = self.settings.output_channel_id
         if kind == "week":
             contents = weekly_pages(identifier, self.store.list_matches(week=identifier))
-        elif kind == "focus":
-            contents = [focus] if focus else []
         else:
             match = self.store.get_match(int(identifier))
             channel_id = match.channel_id if match else None
             contents = [match_page(match)] if match else []
 
-        post = self.store.post(key)
-        if post and (not contents or post["channel_id"] != channel_id):
-            await self._remove_post(key, post)
-            post = None
-        if contents:
-            await self._sync_pages(key, post or {"channel_id": channel_id, "pages": []}, contents)
-        self.store.acknowledge(key, revision, focus_preview=preview if key == FOCUS_KEY else None)
+        await self._sync_post(key, channel_id, contents)
+        self.store.acknowledge(key, revision)
 
-    async def _flush(
-        self, jobs: dict[str, int], focus: PublicationPage | None, preview: str, *, ordered: bool = False,
-    ) -> None:
+    async def _flush(self, jobs: dict[str, int], *, ordered: bool = False) -> None:
         for key, revision in jobs.items():
             try:
-                await self._publish(key, revision, focus, preview)
+                await self._publish(key, revision)
             except SYNC_ERRORS:
                 logger.exception("Match publication %s is still pending.", key)
                 if ordered:
@@ -165,28 +166,50 @@ class DiscordCalendar:
                 logger.exception("Could not finish removing old calendar weeks. The rebuild remains queued.")
                 return
         weeks = {key: revision for key, revision in self.store.jobs().items() if key.startswith("week:")}
-        await self._flush(weeks, None, "", ordered=True)
+        await self._flush(weeks, ordered=True)
         if not any(key.startswith("week:") for key in self.store.jobs()):
             self.store.set_rebuild(None)
 
-    async def publish_pending(self, now: datetime) -> None:
-        # Capture the revision before building the focus text. If a match changes
-        # during a Discord request, acknowledging the old revision leaves new work queued.
-        jobs = self.store.jobs()
+    def _focus_before_weeks(self, channel_id: int) -> bool:
+        post = self.store.post(FOCUS_KEY)
+        if not post or post["channel_id"] != channel_id or not post["pages"]:
+            return False
+        focus_id = post["pages"][0]["message_id"]
+        return focus_id is not None and any(
+            message_id is not None and message_id > focus_id
+            for pages in self.store.week_message_ids(channel_id).values()
+            for message_id in pages
+        )
+
+    async def _publish_focus(self, now: datetime) -> None:
+        revision = self.store.jobs().get(FOCUS_KEY)
         focus = focus_page(self.store.list_matches(scheduled_only=True), now)
         preview = json.dumps(focus.embeds[0].to_dict(), sort_keys=True) if focus else ""
-        if FOCUS_KEY not in jobs and preview != (self.store.metadata("focus_preview") or ""):
+        channel_id = self.settings.output_channel_id
+        repost = focus is not None and self._focus_before_weeks(channel_id)
+        if revision is None:
+            if not repost and preview == (self.store.metadata("focus_preview") or ""):
+                return
             self.store.queue(FOCUS_KEY)
-            jobs = self.store.jobs()
+            revision = self.store.jobs()[FOCUS_KEY]
+        try:
+            await self._sync_post(FOCUS_KEY, channel_id, [focus] if focus else [], repost=repost)
+            self.store.acknowledge(FOCUS_KEY, revision, focus_preview=preview)
+        except SYNC_ERRORS:
+            logger.exception("Calendar focus publication is still pending.")
+
+    async def publish_pending(self, now: datetime) -> None:
+        jobs = {key: revision for key, revision in self.store.jobs().items() if key != FOCUS_KEY}
         if self.store.metadata("rebuild"):
             await self._rebuild_weeks()
             jobs = {key: revision for key, revision in jobs.items() if not key.startswith("week:")}
-        await self._flush(jobs, focus, preview)
+        await self._flush(jobs)
         if not self.store.metadata("rebuild") and not any(key.startswith("week:") for key in self.store.jobs()):
             first_week = self._calendar_reorder_start()
             if first_week is not None:
                 self.store.request_calendar_reorder(first_week)
                 await self._rebuild_weeks()
+        await self._publish_focus(now)
 
     def message_deleted(self, payload: discord.RawMessageDeleteEvent) -> bool:
         if payload.guild_id != self.settings.guild_id or (

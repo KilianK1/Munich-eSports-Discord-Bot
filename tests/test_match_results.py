@@ -464,7 +464,8 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         focus = {field.name: field.value for field in focus_embed.fields}
         assert "Live Team" in focus["Voraussichtlich live"]
         assert "Soon Team" in focus["Demnächst"]
-        assert "Past Team" in focus["Ergebnis offen"]
+        assert set(focus) == {"Voraussichtlich live", "Demnächst"}
+        assert all("Past Team" not in value and "Anderes Team" not in value for value in focus.values())
         del results.output.messages[focus_page["message_id"]]
         await results.cog.on_raw_message_delete(SimpleNamespace(
             guild_id=GUILD_ID, channel_id=20, message_id=focus_page["message_id"],
@@ -523,6 +524,24 @@ def test_backdated_week_automatically_reorders_only_the_needed_weeks(results):
         assert final["2026-W51"][0] < final["2026-W53"][0] < final["2027-W01"][0]
         assert initial["2027-W01"][0] not in results.output.messages
         assert not results.cog.store.jobs() and results.cog.store.metadata("rebuild_from") is None
+
+    asyncio.run(run())
+
+
+def test_focus_stays_below_appended_and_reordered_week_posts(results):
+    async def run():
+        await results.add(datum="25.12.26", uhrzeit="20:00")
+        store = results.cog.store
+        focus_id = store.post("focus:calendar")["pages"][0]["message_id"]
+        focus_content = results.output.messages[focus_id].embeds[0].to_dict()
+
+        for date in ("04.01.27", "31.12.26"):
+            await results.add(datum=date)
+            moved_id = store.post("focus:calendar")["pages"][0]["message_id"]
+            assert moved_id > max(message_id for pages in store.week_message_ids(20).values() for message_id in pages)
+            assert focus_id not in results.output.messages
+            assert results.output.messages[moved_id].embeds[0].to_dict() == focus_content
+            focus_id = moved_id
 
     asyncio.run(run())
 

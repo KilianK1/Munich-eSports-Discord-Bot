@@ -285,7 +285,7 @@ def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
 
 
 def focus_page(matches: list[Match], now: datetime) -> PublicationPage | None:
-    groups = {"live": [], "scheduled": [], "awaiting_result": []}
+    groups = {"live": [], "scheduled": []}
     horizon = now.astimezone(timezone.utc) + timedelta(hours=24)
     for match in matches:
         status = match.status_at(now)
@@ -293,7 +293,7 @@ def focus_page(matches: list[Match], now: datetime) -> PublicationPage | None:
             groups[status].append(match)
 
     embed = discord.Embed(title="Live und demnächst", colour=CALENDAR_COLOUR)
-    for status, label in (("live", "Voraussichtlich live"), ("scheduled", "Demnächst"), ("awaiting_result", "Ergebnis offen")):
+    for status, label in (("live", "Voraussichtlich live"), ("scheduled", "Demnächst")):
         matches = groups[status]
         if not matches:
             continue
