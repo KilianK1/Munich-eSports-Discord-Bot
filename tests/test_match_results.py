@@ -333,7 +333,7 @@ def test_parallel_adds_are_sorted_and_weekly_pages_shrink(results):
         assert len(pages) > 1
         assert all(len(page.embeds) == 1 for page in pages)
         assert all(len(page.embeds[0].description.encode("utf-16-le")) // 2 <= 4096 for page in pages)
-        assert all(page.embeds[0].description.startswith("### Donnerstag, 31.12.") for page in pages)
+        assert all(page.embeds[0].description.startswith("### Donnerstag, 31.12.\n\nVALORANT · Liga ") for page in pages)
         for hour in range(9):
             assert content(results.output).index(f"Team {hour:02d}") < content(results.output).index(f"Team {hour + 1:02d}")
 
@@ -342,6 +342,26 @@ def test_parallel_adds_are_sorted_and_weekly_pages_shrink(results):
         await results.cog.retry_publications()
         assert len(results.output.messages) == 1
         assert "Team 00" in content(results.output)
+
+    asyncio.run(run())
+
+
+def test_weekly_competitions_are_grouped_by_game_and_day(results):
+    async def run():
+        await results.add(publish=False, gegner_team="Erster Gegner", uhrzeit="18:00")
+        await results.add(publish=False, gegner_team="Pokalfinale", uhrzeit="19:00", liga="Stadtpokal")
+        await results.add(publish=False, gegner_team="Zweiter Gegner", uhrzeit="20:00", liga="winterliga")
+        await results.add(results.interaction(channel_id=11), publish=False, gegner_team="Rocket Finale", uhrzeit="21:00")
+        await results.add(publish=False, gegner_team="Nächster Tag", datum="01.01.27", uhrzeit="18:00")
+        await results.cog.retry_publications()
+
+        post, = results.output.messages.values()
+        card, = post.embeds
+        assert card.description.count("VALORANT · Winterliga\n") == 2
+        assert card.description.count("Rocket League · Winterliga\n") == 1
+        assert card.description.index("Erster Gegner") < card.description.index("Zweiter Gegner")
+        assert card.description.index("Zweiter Gegner") < card.description.index("Pokalfinale")
+        assert "### Freitag, 01.01.\n\nVALORANT · Winterliga\n⚔️ **München – Nächster Tag**" in card.description
 
     asyncio.run(run())
 
@@ -425,7 +445,8 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         week_card, = results.output.messages[week_post["message_id"]].embeds
         assert "### Freitag, 25.12." in week_card.description
         assert f"### Samstag, 26.12.\n\n{icon} · Winterliga\n⚔️ **München – Anderes Team**" in week_card.description
-        assert f"{icon} · Winterliga\n⚔️ **München – Live Team**\n⏰ 16:30" in week_card.description
+        assert "⚔️ **München – Live Team**\n⏰ 16:30" in week_card.description
+        assert week_card.description.count(f"{icon} · Winterliga\n") == 2
 
         focus_page = results.cog.store.post("focus:calendar")["pages"][0]
         focus_embed = results.output.messages[focus_page["message_id"]].embeds[0]

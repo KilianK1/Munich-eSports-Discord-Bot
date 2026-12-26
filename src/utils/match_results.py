@@ -182,18 +182,13 @@ def match_links(match: Match) -> list[str]:
 
 def match_block(match: Match) -> str:
     escape = discord.utils.escape_markdown
-    game = match.game_icon or escape(display_game(match))
     timing = [f"⏰ {match.local_start:%H:%M}"]
     if match.format:
         timing.append(escape(match.format))
     if match.status == "cancelled":
         timing.append("**Abgesagt**")
     timing.extend(match_links(match))
-    return "\n".join((
-        f"{game} · {escape(match.league)}",
-        f"⚔️ **{team_pair(match, show_result=True)}**",
-        " · ".join(timing),
-    ))
+    return f"⚔️ **{team_pair(match, show_result=True)}**\n{' · '.join(timing)}"
 
 
 def page_marker(key: str, index: int) -> str:
@@ -241,19 +236,31 @@ def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
     last = first + timedelta(days=min(6, (date.max - first).days))
     heading = f"## Matchkalender · KW {number}/{year}\n{first:%d.%m.} – {last:%d.%m.%Y} · Deutsche Ortszeit"
     key = f"week:{week}"
+    groups: dict[tuple[date, str, str], list[Match]] = {}
+    for match in matches:
+        group_key = match.local_start.date(), match.game, match.league.casefold()
+        groups.setdefault(group_key, []).append(match)
+
     bodies = []
     body = ""
     previous_day = None
-    for match in matches:
-        day = match.local_start.date()
-        label = f"### {WEEKDAYS[day.weekday()]}, {day:%d.%m.}\n\n"
-        block = match_block(match)
-        section = block if day == previous_day else label + block
-        description = f"{body}\n\n{section}" if body else section
-        if body and discord_length(description) > 4096:
-            bodies.append(body)
-            description = label + block
-        body = description
+    escape = discord.utils.escape_markdown
+    for entries in groups.values():
+        lead_match = entries[0]
+        day = lead_match.local_start.date()
+        day_heading = f"### {WEEKDAYS[day.weekday()]}, {day:%d.%m.}\n\n"
+        game = lead_match.game_icon or escape(display_game(lead_match))
+        competition_heading = f"{game} · {escape(lead_match.league)}\n"
+        prefix = competition_heading if day == previous_day else day_heading + competition_heading
+        for match in entries:
+            block = match_block(match)
+            section = prefix + block
+            description = f"{body}\n\n{section}" if body else section
+            if body and discord_length(description) > 4096:
+                bodies.append(body)
+                description = day_heading + competition_heading + block
+            body = description
+            prefix = ""
         previous_day = day
     if body:
         bodies.append(body)
