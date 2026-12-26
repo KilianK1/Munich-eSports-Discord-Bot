@@ -10,7 +10,7 @@
 - `/match list` zeigt deine offenen Matches und verlinkt direkt zu ihren Matchposts. Mit `status`, `team`, `tage_zurueck` und `limit` kannst du die Liste eingrenzen und auch abgeschlossene oder abgesagte Matches finden.
 - Du kannst auch `/match edit`, `/match cancel` und `/match result` verwenden. Mit `-` entfernst du einen optionalen Link oder das Format. Beim Slash-Befehl behalten ausgelassene Felder ihren Wert.
 
-Der Matchpost und die Wochenkarte zeigen „🔴 LIVE“ ab der eingetragenen Startzeit für bis zu zwei Stunden. Sobald ein Ergebnis eingetragen oder das Match abgesagt wird, verschwindet der Hinweis. „Matchkalender - Live und Demnächst“ unter den Wochenposts zeigt diese Matches und die Starts der nächsten 24 Stunden im selben Aufbau wie die Wochenkarte.
+Der Matchpost und die Wochenkarte zeigen „🔴 LIVE“ ab der eingetragenen Startzeit für bis zu zwei Stunden. Sobald ein Ergebnis eingetragen oder das Match abgesagt wird, verschwindet der Hinweis. Die Vorschau unter den Wochenposts zeigt laufende Matches und Starts der nächsten 24 Stunden in separaten Karten. Bei laufenden Matches steht „🔴 LIVE“ direkt über der Paarung.
 
 ## Für die Matchverwaltung
 

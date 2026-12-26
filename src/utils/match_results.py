@@ -27,6 +27,9 @@ MATCH_STYLES = {
 }
 CALENDAR_COLOUR = 0x3B72C4
 LIVE_LABEL = "🔴 LIVE"
+UPCOMING_TITLE = "Demnächst"
+# Discord allows 6000 characters across both embeds, including the title.
+FOCUS_DESCRIPTION_LIMIT = (6000 - len(UPCOMING_TITLE)) // 2
 
 
 def discord_id(value: str) -> int:
@@ -194,17 +197,22 @@ def match_links(match: Match) -> list[str]:
     return links
 
 
-def match_block(match: Match, *, live: bool, links: Collection[str], name_limit: int | None = None) -> str:
+def match_block(match: Match, *, live: bool, links: Collection[str], compact: bool) -> str:
     escape = discord.utils.escape_markdown
     timing = [f"⏰ {match.local_start:%H:%M}"]
+    badge = ""
     if match.format:
         timing.append(escape(match.format))
     if match.status == "cancelled":
         timing.append("**Abgesagt**")
     elif live and match.status == "scheduled":
-        timing.append(LIVE_LABEL)
+        if compact:
+            badge = f"**{LIVE_LABEL}**\n"
+        else:
+            timing.append(LIVE_LABEL)
     timing.extend(links)
-    return f"⚔️ **{team_pair(match, name_limit, show_result=True)}**\n{' · '.join(timing)}"
+    pairing = team_pair(match, name_limit=45 if compact else None, show_result=True)
+    return f"{badge}⚔️ **{pairing}**\n{' · '.join(timing)}"
 
 
 def page_marker(key: str, index: int) -> str:
@@ -299,7 +307,7 @@ def calendar_bodies(
         prefix = competition_heading if day == previous_day else day_heading + competition_heading
         for match in entries:
             block = match_block(
-                match, live=match.id in live_ids, name_limit=45 if compact else None,
+                match, live=match.id in live_ids, compact=compact,
                 links=match_links(match) if links is None else links.get(match.id, ()),
             )
             section = prefix + block
@@ -328,16 +336,13 @@ def weekly_pages(week: str, matches: list[Match], *, live_ids: Collection[int] =
     ]
 
 
-def focus_section(matches: list[Match]) -> str:
+def focus_section(matches: list[Match], *, live: bool = False) -> str:
     shown = matches[:2]
-    while True:
-        remaining_count = len(matches) - len(shown)
-        suffix = f"\n\nWeitere Matches: {remaining_count}" if remaining_count else ""
-        body, = calendar_bodies(shown, compact=True, links={})
-        remaining = 1024 - discord_length(body + suffix)
-        if remaining >= 0 or len(shown) == 1:
-            break
-        shown.pop()
+    live_ids = {match.id for match in shown} if live else ()
+    remaining_count = len(matches) - len(shown)
+    suffix = f"\n\nWeitere Matches: {remaining_count}" if remaining_count else ""
+    body, = calendar_bodies(shown, compact=True, live_ids=live_ids, links={})
+    remaining = FOCUS_DESCRIPTION_LIMIT - discord_length(body + suffix)
 
     links: dict[int, list[str]] = {}
     for match in shown:
@@ -346,7 +351,7 @@ def focus_section(matches: list[Match]) -> str:
             if length <= remaining:
                 links.setdefault(match.id, []).append(link)
                 remaining -= length
-    body, = calendar_bodies(shown, compact=True, links=links)
+    body, = calendar_bodies(shown, compact=True, live_ids=live_ids, links=links)
     return body + suffix
 
 
@@ -358,8 +363,11 @@ def focus_page(matches: list[Match], now: datetime) -> PublicationPage | None:
         if status in groups and (status != "scheduled" or match.scheduled_at <= horizon):
             groups[status].append(match)
 
-    embed = discord.Embed(colour=CALENDAR_COLOUR)
-    for status, label in (("live", LIVE_LABEL), ("scheduled", "Demnächst")):
-        if groups[status]:
-            embed.add_field(name=label, value=focus_section(groups[status]), inline=False)
-    return PublicationPage(page_marker("focus:calendar", 0), (embed,)) if embed.fields else None
+    embeds = []
+    if groups["live"]:
+        embeds.append(discord.Embed(description=focus_section(groups["live"], live=True), colour=discord.Colour.red()))
+    if groups["scheduled"]:
+        embeds.append(discord.Embed(
+            title=UPCOMING_TITLE, description=focus_section(groups["scheduled"]), colour=CALENDAR_COLOUR,
+        ))
+    return PublicationPage(page_marker("focus:calendar", 0), tuple(embeds)) if embeds else None

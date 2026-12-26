@@ -212,7 +212,7 @@ class DiscordCalendar:
         revision = self.store.jobs().get(FOCUS_KEY)
         matches = self.store.list_matches(scheduled_only=True)
         focus = focus_page([self.settings.with_current_icon(match) for match in matches], now)
-        preview = json.dumps([focus.content, focus.embeds[0].to_dict()], sort_keys=True) if focus else ""
+        preview = json.dumps([focus.content, [embed.to_dict() for embed in focus.embeds]], sort_keys=True) if focus else ""
         channel_id = self.settings.output_channel_id
         repost = focus is not None and self._focus_before_weeks(channel_id)
         if revision is None:

@@ -610,24 +610,22 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
 
         focus_page = results.cog.store.post("focus:calendar")["pages"][0]
         focus_message = results.output.messages[focus_page["message_id"]]
-        focus_embed = focus_message.embeds[0]
+        live_embed, upcoming_embed = focus_message.embeds
         assert focus_message.content == "## Matchkalender - Live und Demnächst"
-        assert focus_embed.title is None
-        focus = {field.name: field.value for field in focus_embed.fields}
+        assert live_embed.title is None and upcoming_embed.title == "Demnächst"
+        assert live_embed.colour != upcoming_embed.colour
         heading = f"**Freitag, 25.12.**\n\n**{icon} · Winterliga**\n\n"
-        assert focus["🔴 LIVE"] == heading + "⚔️ **München – Live Team**\n⏰ 16:30 · [Stream](https://example.com/live)"
+        assert live_embed.description == heading + "**🔴 LIVE**\n⚔️ **München – Live Team**\n⏰ 16:30 · [Stream](https://example.com/live)"
         soon_block = "⚔️ **München – Soon Team**\n⏰ 20:00 · BO3 · [Matchseite](https://example.com/soon)"
-        assert focus["Demnächst"] == heading + soon_block
+        assert upcoming_embed.description == heading + soon_block
         assert soon_block in week_card.description
-        assert set(focus) == {"🔴 LIVE", "Demnächst"}
-        assert all("Past Team" not in value and "Anderes Team" not in value for value in focus.values())
         del results.output.messages[focus_page["message_id"]]
         await results.cog.on_raw_message_delete(SimpleNamespace(
             guild_id=GUILD_ID, channel_id=20, message_id=focus_page["message_id"],
         ))
         await results.cog.retry_publications()
         restored_id = results.cog.store.post("focus:calendar")["pages"][0]["message_id"]
-        assert results.output.messages[restored_id].embeds[0].to_dict() == focus_embed.to_dict()
+        assert [embed.to_dict() for embed in results.output.messages[restored_id].embeds] == [live_embed.to_dict(), upcoming_embed.to_dict()]
 
         ctx = results.interaction()
         await results.cog.list_matches.callback(results.cog, ctx)
@@ -677,20 +675,41 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
     asyncio.run(run())
 
 
-def test_focus_groups_matches_and_respects_discord_field_limit(results):
+def test_focus_groups_matches_and_limits_link_length(results):
     async def run():
-        long_url = "https://example.com/" + "x" * 270
+        long_url = "https://example.com/" + "(" * 270
         for hour in (20, 21, 22):
             await results.add(publish=False, datum="25.12.26", uhrzeit=f"{hour}:00", gegner_team=f"Team {hour}",
                               stream_link=long_url, match_link=long_url)
         await results.cog.retry_publications()
 
         focus_id = results.cog.store.post("focus:calendar")["pages"][0]["message_id"]
-        field, = results.output.messages[focus_id].embeds[0].fields
-        assert len(field.value.encode("utf-16-le")) // 2 <= 1024
-        assert field.value.count("**VALORANT · Winterliga**") == 1
-        assert "⏰ 20:00 · [Stream]" in field.value and "⚔️ **München – Team 21**\n⏰ 21:00" in field.value
-        assert field.value.endswith("Weitere Matches: 1")
+        embed, = results.output.messages[focus_id].embeds
+        description = embed.description
+        assert len(description.encode("utf-16-le")) // 2 <= (6000 - len(embed.title)) // 2
+        assert description.count("**VALORANT · Winterliga**") == 1
+        assert description.count("[Stream]") + description.count("[Matchseite]") == 3
+        assert "⏰ 20:00 · [Stream]" in description and "⚔️ **München – Team 21**\n⏰ 21:00" in description
+        assert description.endswith("Weitere Matches: 1")
+
+    asyncio.run(run())
+
+
+def test_focus_refreshes_upcoming_card_when_live_card_is_unchanged(results):
+    async def run():
+        await results.add(publish=False, datum="25.12.26", uhrzeit="16:30", gegner_team="Live Team")
+        await results.add(datum="26.12.26", uhrzeit="17:15", gegner_team="Soon Team")
+        focus_id = results.cog.store.post("focus:calendar")["pages"][0]["message_id"]
+        message = results.output.messages[focus_id]
+        live_embed, = message.embeds
+
+        results.clock.instant = datetime(2026, 12, 25, 16, 15, tzinfo=timezone.utc)
+        await results.cog.retry_publications()
+
+        assert results.cog.store.post("focus:calendar")["pages"][0]["message_id"] == focus_id
+        live, upcoming = message.embeds
+        assert live.to_dict() == live_embed.to_dict()
+        assert upcoming.title == "Demnächst" and "Soon Team" in upcoming.description
 
     asyncio.run(run())
 
