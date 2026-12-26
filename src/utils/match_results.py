@@ -186,7 +186,10 @@ def match_details(match: Match) -> str:
 def match_block(match: Match) -> str:
     game = match.game_icon or discord.utils.escape_markdown(display_game(match))
     status = " · **Abgesagt**" if match.status == "cancelled" else ""
-    return f"**{team_pair(match, show_result=True)}**\n{match.local_start:%H:%M}{status} · {game} · {match_details(match)}"
+    return (
+        f"⚔️ **{team_pair(match, show_result=True)}**\n"
+        f"⏰ {match.local_start:%H:%M}{status} · {game} · {match_details(match)}"
+    )
 
 
 def page_marker(key: str, index: int) -> str:

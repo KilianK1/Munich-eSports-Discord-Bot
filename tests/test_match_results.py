@@ -153,7 +153,7 @@ def test_result_lifecycle_moves_week_and_preserves_fields(results):
         assert results.input.messages[input_post].embeds[0].title == "VALORANT · Geplant"
         assert "[Stream](https://example.com/stream%282%29)" in content(results.input)
         week_card, = results.output.messages[old_post].embeds
-        assert week_card.description.startswith("**Donnerstag, 31.12.**\n\n**München – Gegner**\n19:00 · VALORANT")
+        assert week_card.description.startswith("**Donnerstag, 31.12.**\n\n⚔️ **München – Gegner**\n⏰ 19:00 · VALORANT")
 
         edit = results.interaction()
         await results.cog.result_edit.callback(results.cog, edit, result_id, uhrzeit=" 20:30 ")
@@ -164,7 +164,7 @@ def test_result_lifecycle_moves_week_and_preserves_fields(results):
         assert "20:30 Uhr" in content(results.input)
         assert "2:1" in content(results.output)
         assert results.input.messages[input_post].embeds[0].description.startswith("**München 2:1 Gegner**")
-        assert "**München 2:1 Gegner**\n20:30 · VALORANT" in results.output.messages[old_post].embeds[0].description
+        assert "⚔️ **München 2:1 Gegner**\n⏰ 20:30 · VALORANT" in results.output.messages[old_post].embeds[0].description
 
         move = results.interaction(roles=[STAFF_ROLE_ID])
         await results.cog.admin_edit.callback(results.cog, move, result_id, datum="04.01.27", stream_link="-")
@@ -419,8 +419,8 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         week_post = results.cog.store.post("week:2026-W52")["pages"][0]
         week_card, = results.output.messages[week_post["message_id"]].embeds
         assert "**Freitag, 25.12.**" in week_card.description
-        assert "**Samstag, 26.12.**\n\n**München – Anderes Team**" in week_card.description
-        assert f"16:30 · {icon} · Winterliga" in week_card.description
+        assert "**Samstag, 26.12.**\n\n⚔️ **München – Anderes Team**" in week_card.description
+        assert f"⏰ 16:30 · {icon} · Winterliga" in week_card.description
 
         focus_page = results.cog.store.post("focus:calendar")["pages"][0]
         focus_embed = results.output.messages[focus_page["message_id"]].embeds[0]
