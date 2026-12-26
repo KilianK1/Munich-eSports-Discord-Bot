@@ -148,6 +148,14 @@ class ClubStore:
                 records[key] = record
             return records
 
+    def retired_team_names(self, department: str) -> list[str]:
+        with self.session() as db:
+            rows = db.execute(
+                "SELECT name FROM teams WHERE department = ? AND deleted_at IS NOT NULL ORDER BY name",
+                (department,),
+            )
+            return [row[0] for row in rows]
+
     def save_team(self, key, record, *, previous_key=None):
         with self.session(write=True) as db:
             if previous_key is not None:

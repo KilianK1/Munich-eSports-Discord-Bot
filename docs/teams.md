@@ -41,4 +41,6 @@ Bestehende Teams können ebenfalls mit `/team rename` und `/team delete` verwalt
 
 Mit `/team register-existing` übernimmt der Bot die vorhandene Rolle und die Kanäle für die Teamauswahl im Matchkalender. `/team list` zeigt die registrierten Teams und markiert fehlende Rollen oder Kanäle. Wer mehrere Abteilungen leitet, wählt zuerst die Abteilung, damit passende Teams vorgeschlagen werden.
 
+Mit `/team audit` sieht die Abteilungsleitung fehlende Rollen und Kanäle, abweichende Rollennamen, mehrfache Zuordnungen, noch nicht registrierte Teamrollen und archivierte Teams.
+
 Pausierende Teams können den Kalender jederzeit wieder nutzen. Wenn ein Team aufgelöst wird, entfernt `/team delete` seine Discord-Rolle und Kanäle. Alte Kalenderergebnisse zeigen weiterhin den letzten registrierten Teamnamen.

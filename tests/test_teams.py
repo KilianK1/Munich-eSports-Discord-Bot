@@ -155,6 +155,34 @@ async def _confirm_delete(cog, env, team="Fire"):
     await view.confirm.callback(env.interaction())
 
 
+def test_team_audit_reports_discord_drift_and_archived_teams():
+    env = _environment()
+    env.roles.append(_role(850, "CS Team Unregistered"))
+    for role in env.roles:
+        role.managed = False
+    env.guild.roles = env.roles
+    env.guild.get_role.side_effect = lambda role_id: next((role for role in env.roles if role.id == role_id), None)
+    env.guild.get_channel.return_value = None
+
+    async def run():
+        cog = TeamCog(env.bot)
+        cog.store.save_team("851", dict(department="CS", name="Missing", role=851, texts=[981], voice=982))
+        cog.store.save_team("852", dict(department="CS", name="Former", role=852, texts=[983], voice=984))
+        cog.store.retire_team("852")
+        lead = env.interaction()
+        await cog.audit_teams.callback(cog, lead)
+        message = lead.response.send_message.await_args.args[0]
+        assert "Missing · Rolle fehlt" in message and "Missing · Kanal fehlt" in message
+        assert "CS Team Unregistered" in message and "Archiviert**\n• Former" in message
+        assert lead.response.send_message.await_args.kwargs["ephemeral"]
+
+        member = env.interaction(authorized=False)
+        await cog.audit_teams.callback(cog, member)
+        assert "Nur die zuständige Abteilungsleitung" in member.response.send_message.await_args.args[0]
+
+    asyncio.run(run())
+
+
 def test_create_rename_and_confirmed_delete(tmp_path, monkeypatch):
     monkeypatch.setattr(teams, "TEAMS_FILE", tmp_path / "teams.json")
     env = _environment()

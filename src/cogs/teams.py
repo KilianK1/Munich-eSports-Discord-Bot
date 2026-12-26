@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import unicodedata
+from collections import Counter
 from sqlite3 import Error as SQLiteError
 
 import discord
@@ -45,6 +46,23 @@ def separator_name(name: str) -> str:
     # Use the same normalization as the team's text channels.
     _, _, texts = team_names("CS", name)
     return f"━━━━{texts[0]}━━━━"
+
+
+def registered_channel_ids(record: dict) -> list[int | None]:
+    ids = [record["voice"], *record["texts"]]
+    if record["department"] == "VAL":
+        ids.append(record.get("separator"))
+    return ids
+
+
+def candidate_team_name(department: str, role_name: str) -> str | None:
+    prefix = f"{department} Team "
+    if role_name.casefold().startswith(prefix.casefold()):
+        return role_name[len(prefix):]
+    for name in ("Main", "Academy"):
+        if role_name.casefold() == f"{department} {name} Team".casefold():
+            return name
+    return None
 
 
 class TeamCog(commands.Cog):
@@ -418,10 +436,8 @@ class TeamCog(commands.Cog):
         names = {team["name"] for team in records.values() if team["department"] == department}
         if interaction.command.name == "register-existing":
             for role in interaction.guild.roles:
-                if role.name.startswith(f"{department} Team "):
-                    names.add(role.name.removeprefix(f"{department} Team "))
-                elif role.name in {f"{department} Main Team", f"{department} Academy Team"}:
-                    names.add(role.name.removeprefix(f"{department} ").removesuffix(" Team"))
+                if name := candidate_team_name(department, role.name):
+                    names.add(name)
         return string_choices(((name, name) for name in sorted(names, key=str.casefold)), current)
 
     @team_group.command(name="list", description="Zeigt registrierte Teams und fehlende Rollen oder Kanäle")
@@ -441,9 +457,7 @@ class TeamCog(commands.Cog):
         for record in sorted(records.values(), key=lambda team: team["name"].casefold()):
             if record["department"] != department:
                 continue
-            ids = [record["voice"], *record["texts"]]
-            if department == "VAL":
-                ids.append(record.get("separator"))
+            ids = registered_channel_ids(record)
             missing = (not guild.get_role(record["role"]) or not record["texts"]
                        or any(channel is None or not guild.get_channel(channel) for channel in ids))
             name = discord.utils.escape_markdown(record["name"])
@@ -451,6 +465,58 @@ class TeamCog(commands.Cog):
         message = "\n".join(lines) or "Für diese Abteilung sind keine Teams registriert."
         if len(message) > 1900:
             message = message[:1850].rsplit("\n", 1)[0] + "\n… weitere Teams"
+        await interaction.response.send_message(message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @team_group.command(name="audit", description="Prüft Teamregister, Rollen und Kanäle deiner Abteilung")
+    @app_commands.describe(department="Nur nötig bei mehreren Leitungsrollen")
+    @app_commands.choices(department=DEPARTMENT_CHOICES)
+    async def audit_teams(self, interaction: discord.Interaction, department: str | None = None):
+        try:
+            department = self._resolve_department(interaction, department)
+            registered = self.store.teams().values()
+            archived = self.store.retired_team_names(department)
+        except TeamError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except (SQLiteError, ValueError, OSError):
+            logger.exception("Could not audit team registry.")
+            await interaction.response.send_message("Das Teamregister konnte nicht geprüft werden.", ephemeral=True)
+            return
+
+        guild = interaction.guild
+        records = [team for team in registered if team["department"] == department]
+        category = TEAM_DEPARTMENTS[department]["category_id"]
+        names = Counter(team["name"].casefold() for team in records)
+        resources = Counter(channel for team in registered for channel in registered_channel_ids(team) if channel is not None)
+        role_ids = {team["role"] for team in registered}
+        candidates = [role.name for role in guild.roles if not role.managed and role.id not in role_ids
+                      and candidate_team_name(department, role.name)]
+        problems = []
+        for team in records:
+            name = team["name"]
+            role = guild.get_role(team["role"]) if team["role"] is not None else None
+            if role is None:
+                problems.append(f"{name} · Rolle fehlt")
+            elif (candidate_team_name(department, role.name) or "").casefold() != name.casefold():
+                problems.append(f"{name} · Rollenname weicht ab")
+            channels = registered_channel_ids(team)
+            if not team["texts"] or any(
+                channel is None or getattr(guild.get_channel(channel), "category_id", None) != category
+                for channel in channels
+            ):
+                problems.append(f"{name} · Kanal fehlt oder liegt in einer anderen Kategorie")
+            if names[name.casefold()] > 1 or any(resources[channel] > 1 for channel in channels):
+                problems.append(f"{name} · Name oder Kanal mehrfach zugeordnet")
+
+        lines = [f"**{department} · {len(records)} registrierte Teams**"]
+        for title, entries in (("Auffälligkeiten", problems), ("Nicht registrierte Teamrollen", candidates), ("Archiviert", archived)):
+            if entries:
+                lines.extend((f"\n**{title}**", *(f"• {discord.utils.escape_markdown(line)}" for line in entries)))
+        if not (problems or candidates or archived):
+            lines.append("Keine Auffälligkeiten gefunden.")
+        message = "\n".join(lines)
+        if len(message) > 1900:
+            message = message[:1850].rsplit("\n", 1)[0] + "\n… weitere Einträge"
         await interaction.response.send_message(message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
