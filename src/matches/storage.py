@@ -136,7 +136,7 @@ class MatchStore(ClubStore):
             match = change(old)
             if match.id != (old.id if old else None):
                 raise ValueError("Die Match-ID darf bei einer Änderung nicht wechseln.")
-            if old is None:
+            if old is None or old.team_role_id != match.team_role_id:
                 team = db.execute(
                     "SELECT name FROM teams WHERE role = ? AND department = ? AND deleted_at IS NULL",
                     (match.team_role_id, match.game),
@@ -144,7 +144,7 @@ class MatchStore(ClubStore):
                 if team is None:
                     raise ValueError("Wähle ein registriertes Team für dieses Spiel.")
                 match = replace(match, team_display_name=team["name"])
-            if old is None or old.scheduled_at != match.scheduled_at or old.opponent != match.opponent:
+            if old is None or (old.team_role_id, old.scheduled_at, old.opponent) != (match.team_role_id, match.scheduled_at, match.opponent):
                 candidates = db.execute(
                     """SELECT id, opponent FROM matches WHERE team_role_id = ? AND scheduled_at = ?
                        AND status IN ('scheduled', 'completed') AND id != ?""",
@@ -163,12 +163,28 @@ class MatchStore(ClubStore):
                 details.update(own_score=match.own_score, opponent_score=match.opponent_score)
             if action == "transfer" and old:
                 details.update(previous_owner=old.owner_id, new_owner=match.owner_id)
+            if old and old.team_role_id != match.team_role_id:
+                details.update(previous_team_role=old.team_role_id, new_team_role=match.team_role_id,
+                               previous_owner=old.owner_id, new_owner=match.owner_id)
             self._event(db, match.id, actor_id, action, now, details)
             self._enqueue(db, {FOCUS_KEY, f"match:{match.id}", *(f"week:{week}" for week in weeks)})
             return match
 
     def queue(self, *keys: str) -> None:
         with self.session(write=True) as db:
+            self._enqueue(db, keys)
+
+    def refresh_calendar_display(self, icons: dict[str, str], live_weeks: dict[str, str]) -> None:
+        with self.session(write=True) as db:
+            keys = set()
+            icon_snapshot = json.dumps(icons, sort_keys=True)
+            if self._meta(db, "game_icons") != icon_snapshot:
+                keys.update(row[0] for row in db.execute("SELECT key FROM discord_posts"))
+                self._set_meta(db, "game_icons", icon_snapshot)
+            previous_live = json.loads(self._meta(db, "live_weeks") or "{}")
+            if previous_live != live_weeks:
+                keys.update(f"week:{week}" for week in {*previous_live.values(), *live_weeks.values()})
+                self._set_meta(db, "live_weeks", json.dumps(live_weeks))
             self._enqueue(db, keys)
 
     def request_calendar(self, actor_id: int, week: str | None) -> None:

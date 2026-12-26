@@ -19,9 +19,10 @@ from matches.storage import MatchNotFound, MatchStore
 from utils.choices import string_choices
 from utils.match_publication import SYNC_ERRORS, DiscordCalendar
 from utils.match_results import (
-    MATCH_DAY_PRESETS, NO_MENTIONS, ResultsSettings, discord_id, display_game, match_fields,
-    parse_match_time, parse_week, team_pair,
+    MATCH_DAY_PRESETS, NO_MENTIONS, ResultsSettings, discord_id, match_fields, match_page,
+    parse_match_time, parse_week,
 )
+from utils.match_views import MatchActionsView, MatchListView
 from utils.scheduled import member_has_any_role, weekday_name
 
 
@@ -128,10 +129,18 @@ class MatchResultsCog(commands.Cog):
             raise ValueError("Du brauchst die Captain-Rolle und eine registrierte Teamrolle für dieses Spiel.")
         raise ValueError("Wähle eines deiner registrierten Teams aus der Vorschlagsliste aus.")
 
+    @staticmethod
+    def now() -> datetime:
+        return datetime.now(BERLIN)
+
+    def match_card(self, match: Match, author_id: int) -> dict:
+        embed, = match_page(self.settings.with_current_icon(match)).embeds
+        return {"embed": embed, "view": MatchActionsView(self, author_id, match, self.now())}
+
     async def _change(
         self, interaction: discord.Interaction, result_id: str | None, fields: dict | None = None,
         *, action: str, new_owner: discord.Member | None = None, score: tuple[int, int] | None = None,
-        expected_update: datetime | None = None,
+        expected_update: datetime | None = None, new_team: str | None = None,
     ) -> None:
         game = self._input_game(interaction)
         admin_action = action in {"admin-edit", "delete", "transfer"}
@@ -143,7 +152,7 @@ class MatchResultsCog(commands.Cog):
             await interaction.response.send_message(self._input_channel_hint(interaction), ephemeral=True)
             return
         fields = fields or {}
-        if action in {"edit", "admin-edit"} and score is None and all(value is None for value in fields.values()):
+        if action in {"edit", "admin-edit"} and score is None and new_team is None and all(value is None for value in fields.values()):
             await interaction.response.send_message("Gib mindestens ein Feld an, das du ändern möchtest.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -155,7 +164,7 @@ class MatchResultsCog(commands.Cog):
             return
 
         team_role = None
-        now = datetime.now(BERLIN)
+        now = self.now()
         try:
             match_id = None
             if result_id is not None:
@@ -171,7 +180,6 @@ class MatchResultsCog(commands.Cog):
                     return Match(
                         id=None, game=game, created_by=interaction.user.id, owner_id=interaction.user.id,
                         channel_id=interaction.channel_id, team_display_name="", team_role_id=team_role,
-                        game_icon=(self.settings.game_icons or {}).get(game, ""),
                         **match_fields(None, today=now.date(), **fields),
                     )
                 if old is None or (not admin_action and old.channel_id != interaction.channel_id):
@@ -191,6 +199,13 @@ class MatchResultsCog(commands.Cog):
                         raise ValueError("Das Mitglied braucht die Captain-Rolle und die Teamrolle dieses Matches.")
                     return replace(old, owner_id=new_owner.id)
                 changes = match_fields(old, today=now.date(), **fields)
+                if new_team is not None:
+                    role_id = discord_id(new_team.strip())
+                    if role_id == old.team_role_id:
+                        raise ValueError("Dieses Team ist bereits zugeordnet. Für einen Captain-Wechsel nutze `/match transfer`.")
+                    if not new_owner or new_owner.bot or not self._is_team_captain(new_owner, role_id):
+                        raise ValueError("Wähle beim Teamwechsel einen Captain mit der Rolle des neuen Teams.")
+                    changes.update(team_role_id=role_id, owner_id=new_owner.id)
                 if score is not None:
                     if old.status == "cancelled":
                         raise ValueError("Ein abgesagtes Match kann kein Ergebnis erhalten.")
@@ -218,6 +233,7 @@ class MatchResultsCog(commands.Cog):
         await interaction.edit_original_response(
             content=f"{confirmation} Die Discord-Nachrichten werden im Hintergrund aktualisiert.",
             allowed_mentions=NO_MENTIONS,
+            **(self.match_card(match, interaction.user.id) if action == "add" or expected_update is not None else {}),
         )
         if team_role is not None and match.scheduled_at > now:
             try:
@@ -277,22 +293,47 @@ class MatchResultsCog(commands.Cog):
         ), action="edit")
 
     @match_group.command(name="admin-edit", description="Ändert ein Match als Teil der Verwaltung")
-    @app_commands.describe(ergebnis_id=MATCH_SELECTION, format=f"{FORMAT_DESCRIPTION}. Mit - entfernen.")
+    @app_commands.describe(
+        ergebnis_id=MATCH_SELECTION, format=f"{FORMAT_DESCRIPTION}. Mit - entfernen.",
+        neues_team="Teamzuordnung korrigieren", neuer_captain="Zuständiger Captain des neuen Teams",
+    )
     async def admin_edit(
         self, interaction: discord.Interaction, ergebnis_id: str, gegner_team: str | None = None,
         datum: str | None = None, uhrzeit: str | None = None, liga: str | None = None,
         format: str | None = None, stream_link: str | None = None, match_link: str | None = None,
         eigene_punkte: app_commands.Range[int, 0, 999] | None = None,
         gegner_punkte: app_commands.Range[int, 0, 999] | None = None,
+        neues_team: str | None = None, neuer_captain: discord.Member | None = None,
     ) -> None:
         if (eigene_punkte is None) != (gegner_punkte is None):
             await interaction.response.send_message("Gib beide Punktzahlen an.", ephemeral=True)
+            return
+        if neuer_captain is not None and neues_team is None:
+            await interaction.response.send_message("Wähle auch das neue Team oder nutze `/match transfer`.", ephemeral=True)
             return
         score = (eigene_punkte, gegner_punkte) if eigene_punkte is not None else None
         await self._change(interaction, ergebnis_id, dict(
             gegner_team=gegner_team, datum=datum, uhrzeit=uhrzeit, liga=liga, format=format,
             stream_link=stream_link, match_link=match_link,
-        ), action="admin-edit", score=score)
+        ), action="admin-edit", score=score, new_team=neues_team, new_owner=neuer_captain)
+
+    @admin_edit.autocomplete("neues_team")
+    async def correction_team_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        if not self._is_manager(interaction):
+            return []
+        try:
+            match_id = int(getattr(interaction.namespace, "ergebnis_id", "").strip().removeprefix("#"))
+            match = self.store.get_match(match_id) if 0 < match_id < 2**63 else None
+            if match is None:
+                return []
+            teams = self.store.teams().values()
+        except STORAGE_ERRORS:
+            return []
+        return string_choices(
+            ((team["name"], str(team["role"])) for team in teams
+             if team["department"] == match.game and team["role"] and team["role"] != match.team_role_id),
+            current,
+        )
 
     @match_group.command(name="result", description="Trägt den Punktestand eines Matches ein")
     @app_commands.describe(ergebnis_id=MATCH_SELECTION)
@@ -321,25 +362,77 @@ class MatchResultsCog(commands.Cog):
             return
         await self._change(interaction, ergebnis_id, action="transfer", new_owner=neuer_autor)
 
-    @match_group.command(name="list", description="Zeigt deine offenen Matches in diesem Eingabekanal")
-    async def list_matches(self, interaction: discord.Interaction, seite: app_commands.Range[int, 1] = 1) -> None:
-        if self._input_game(interaction) is None:
+    @match_group.command(name="list", description="Zeigt deine Matches und ihre Aktionen in diesem Eingabekanal")
+    @app_commands.describe(status="Standardmäßig offene Matches", team="Auf ein Team eingrenzen",
+                           tage_zurueck="Ältere Termine aus der Liste auslassen", limit="Höchstzahl der Matches",
+                           seite="Seite zum Öffnen")
+    @app_commands.choices(status=[
+        app_commands.Choice(name=label, value=value) for label, value in (
+            ("Offene Matches", "open"), ("Ergebnis offen", "awaiting_result"), ("Voraussichtlich live", "live"),
+            ("Geplant", "scheduled"), ("Abgeschlossen", "completed"), ("Abgesagt", "cancelled"), ("Alle", "all"),
+        )
+    ])
+    async def list_matches(
+        self, interaction: discord.Interaction, seite: app_commands.Range[int, 1] = 1, status: str = "open",
+        team: str | None = None, tage_zurueck: app_commands.Range[int, 0, 3650] | None = None,
+        limit: app_commands.Range[int, 1, 100] | None = None,
+    ) -> None:
+        game = self._input_game(interaction)
+        if game is None:
             await interaction.response.send_message(self._input_channel_hint(interaction), ephemeral=True)
             return
+        now = self.now()
+        start = None if tage_zurueck is None else datetime.combine(now.date() - timedelta(days=tage_zurueck), datetime.min.time(), BERLIN)
         try:
+            role_id = self._select_team(interaction, game, team) if team is not None else None
             matches = self.store.list_matches(
-                owner_id=interaction.user.id, channel_id=interaction.channel_id, scheduled_only=True,
+                start=start, team_role_id=role_id, owner_id=interaction.user.id, channel_id=interaction.channel_id,
+                scheduled_only=status in {"open", "awaiting_result", "live", "scheduled"},
             )
-            matches = [match for match in matches if self._is_team_captain(interaction.user, match.team_role_id)]
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
         except STORAGE_ERRORS:
             await interaction.response.send_message(STORAGE_ERROR, ephemeral=True)
             return
+        matches = [match for match in matches if self._is_team_captain(interaction.user, match.team_role_id)
+                   and (status in {"open", "all"} or match.status_at(now) == status)]
+        if status == "completed":
+            matches.reverse()
+        matches = matches[:limit]
         if not matches:
-            await interaction.response.send_message("Du hast in diesem Kanal keine offenen Matches. Mit `/match add` kannst du eines eintragen.", ephemeral=True)
+            message = ("Du hast in diesem Kanal keine offenen Matches. Mit `/match add` kannst du eines eintragen."
+                       if status == "open" and team is None and tage_zurueck is None else "Keine Matches für diese Auswahl.")
+            await interaction.response.send_message(message, ephemeral=True)
             return
-        view = MatchResultView(self, interaction.user.id, matches, page=seite)
+        if len(matches) == 1:
+            match, = matches
+            await interaction.response.send_message(
+                content=f"Match `{match.id}`", **self.match_card(match, interaction.user.id),
+                ephemeral=True, allowed_mentions=NO_MENTIONS,
+            )
+            return
+        view = MatchListView(self, interaction.user.id, matches, page=seite)
         await interaction.response.send_message(
-            embed=view.render(datetime.now(BERLIN)), view=view, ephemeral=True, allowed_mentions=NO_MENTIONS,
+            embed=view.render(now), view=view, ephemeral=True, allowed_mentions=NO_MENTIONS,
+        )
+
+    @list_matches.autocomplete("team")
+    async def list_team_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        return await self.team_autocomplete(interaction, current)
+
+    async def open_list_match(self, interaction: discord.Interaction, match_id: int) -> None:
+        try:
+            match = self.store.get_match(match_id)
+        except STORAGE_ERRORS:
+            await interaction.response.send_message(STORAGE_ERROR, ephemeral=True)
+            return
+        if (match is None or match.owner_id != interaction.user.id or match.channel_id != interaction.channel_id
+                or self._input_game(interaction) != match.game or not self._is_team_captain(interaction.user, match.team_role_id)):
+            await interaction.response.send_message("Dir fehlt der Zugriff auf dieses Match.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            content=f"Match `{match.id}`", **self.match_card(match, interaction.user.id), ephemeral=True, allowed_mentions=NO_MENTIONS,
         )
 
     @match_group.command(name="admin-delete", description="Löscht ein Match aus dem Kalender")
@@ -501,87 +594,6 @@ class MatchResultsCog(commands.Cog):
         self.wake_publisher.set()
         message = "Der Kalender wird im Hintergrund neu aufgebaut." if week is None else f"Die Woche {week} wird im Hintergrund synchronisiert."
         await interaction.edit_original_response(content=message)
-
-
-class MatchResultView(discord.ui.View):
-    PAGE_SIZE = 10
-
-    def __init__(self, cog: MatchResultsCog, author_id: int, matches: list[Match], page: int):
-        super().__init__(timeout=300)
-        self.cog = cog
-        self.author_id = author_id
-        self.matches = matches
-        self.pages = (len(matches) + self.PAGE_SIZE - 1) // self.PAGE_SIZE
-        self.page = min(page, self.pages)
-        if len(matches) == 1:
-            self.remove_item(self.select)
-        else:
-            self.remove_item(self.result_button)
-        if self.pages == 1:
-            self.remove_item(self.previous)
-            self.remove_item(self.next_page)
-
-    def render(self, now: datetime) -> discord.Embed:
-        start = (self.page - 1) * self.PAGE_SIZE
-        matches = self.matches[start:start + self.PAGE_SIZE]
-        self.select.options = [
-            discord.SelectOption(label=f"{match.local_start:%d.%m. %H:%M} · {match.opponent}"[:100], value=str(match.id))
-            for match in matches
-        ]
-        self.previous.disabled = self.page == 1
-        self.next_page.disabled = self.page == self.pages
-        labels = {"scheduled": "Geplant", "live": "Voraussichtlich live", "awaiting_result": "Ergebnis offen"}
-        embed = discord.Embed(title=f"Deine offenen Matches · Seite {self.page}/{self.pages}")
-        for match in matches:
-            embed.add_field(
-                name=f"#{match.id} · {display_game(match)} · {labels[match.status_at(now)]}",
-                value=f"{match.local_start:%d.%m.%Y um %H:%M} Uhr · {team_pair(match)}", inline=False,
-            )
-        return embed
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id == self.author_id:
-            return True
-        await interaction.response.send_message("Diese Liste gehört einem anderen Nutzer.", ephemeral=True)
-        return False
-
-    @discord.ui.select(placeholder="Ergebnis für ein Match eintragen")
-    async def select(self, interaction: discord.Interaction, selection: discord.ui.Select) -> None:
-        match = next(match for match in self.matches if str(match.id) == selection.values[0])
-        await interaction.response.send_modal(MatchResultModal(self.cog, match))
-
-    @discord.ui.button(label="Ergebnis eintragen", style=discord.ButtonStyle.primary)
-    async def result_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.send_modal(MatchResultModal(self.cog, self.matches[0]))
-
-    @discord.ui.button(label="Zurück", row=1)
-    async def previous(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await self._turn_page(interaction, -1)
-
-    @discord.ui.button(label="Weiter", row=1)
-    async def next_page(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await self._turn_page(interaction, 1)
-
-    async def _turn_page(self, interaction: discord.Interaction, step: int) -> None:
-        self.page = max(1, min(self.pages, self.page + step))
-        await interaction.response.edit_message(embed=self.render(datetime.now(BERLIN)), view=self)
-
-
-class MatchResultModal(discord.ui.Modal, title="Matchergebnis eintragen"):
-    own_score = discord.ui.TextInput(label="Eigene Punkte", max_length=3)
-    opponent_score = discord.ui.TextInput(label="Punkte des Gegners", max_length=3)
-
-    def __init__(self, cog: MatchResultsCog, match: Match):
-        super().__init__(timeout=300)
-        self.cog = cog
-        self.match = match
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        scores = (self.own_score.value.strip(), self.opponent_score.value.strip())
-        if not all(score.isascii() and score.isdecimal() and len(score) <= 3 for score in scores):
-            await interaction.response.send_message("Gib zwei ganze Punktzahlen zwischen 0 und 999 ein.", ephemeral=True)
-            return
-        await self.cog.record_score(interaction, str(self.match.id), int(scores[0]), int(scores[1]), self.match.updated_at)
 
 
 async def setup(bot: commands.Bot) -> None:

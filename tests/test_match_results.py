@@ -270,9 +270,11 @@ def test_match_setup_suggests_recent_competitions_and_accepts_new_names(results)
     asyncio.run(run())
 
 
-def test_match_choices_and_single_result_button_match_user_permissions(results):
+def test_private_match_cards_match_user_permissions(results):
     async def run():
-        own = await results.add(publish=False, gegner_team="Eigener Gegner")
+        own = await results.add(publish=False, gegner_team="Eigener Gegner", datum="25.12.26", uhrzeit="10:00")
+        own.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        created_card = own.edit_original_response.await_args.kwargs["view"]
         foreign = await results.add(results.interaction(user_id=82), publish=False, gegner_team="Fremder Gegner")
         other_channel = await results.add(results.interaction(channel_id=11), publish=False)
         captain = results.interaction(command="edit")
@@ -286,11 +288,12 @@ def test_match_choices_and_single_result_button_match_user_permissions(results):
 
         await results.cog.list_matches.callback(results.cog, captain)
         view = captain.response.send_message.await_args.kwargs["view"]
-        button, = view.children
-        assert isinstance(button, discord.ui.Button) and button.label == "Ergebnis eintragen"
+        assert [button.label for button in view.children] == ["Bearbeiten", "Absagen", "Ergebnis eintragen"]
+        assert [button.label for button in view.children] == [button.label for button in created_card.children]
         assert not await view.interaction_check(results.interaction(user_id=82))
+        assert not await view.interaction_check(results.interaction(roles=[CAPTAIN]))
         assert await view.interaction_check(captain)
-        await button.callback(captain)
+        await view.result.callback(captain)
         assert captain.response.send_modal.await_args.args[0].match.id == int(own.match_id)
 
     asyncio.run(run())
@@ -312,6 +315,76 @@ def test_open_match_list_has_navigation_buttons(results):
         assert view.next_page.disabled and not view.previous.disabled
         await view.previous.callback(ctx)
         assert ctx.response.edit_message.await_args.kwargs["embed"].title.endswith("1/2")
+
+    asyncio.run(run())
+
+
+def test_private_edit_card_preserves_fields_and_rejects_stale_submissions(results):
+    async def run():
+        created = await results.add(publish=False, format="BO3", stream_link="https://example.com/stream",
+                                    match_link="https://example.com/match")
+        view = created.edit_original_response.await_args.kwargs["view"]
+        ctx = results.interaction()
+        await view.edit.callback(ctx)
+        modal = ctx.response.send_modal.await_args.args[0]
+        assert modal.kickoff.default == "31.12.2026 19:00"
+        assert modal.series.default == "BO3"
+        modal.kickoff._value = "morgen 2030"
+        modal.links._value = "-\nhttps://example.com/match"
+        await modal.on_submit(ctx)
+
+        match = results.cog.store.get_match(int(created.match_id))
+        assert match.local_start.strftime("%d.%m. %H:%M") == "26.12. 20:30"
+        assert match.format == "BO3"
+        assert not match.stream_url and match.match_page_url == "https://example.com/match"
+        await modal.on_submit(ctx)
+        assert "inzwischen geändert" in reply(ctx)
+
+    asyncio.run(run())
+
+
+def test_icons_and_week_live_marker_refresh_existing_posts(results):
+    async def run():
+        added = await results.add(datum="25.12.26", uhrzeit="17:30")
+        week_id = results.cog.store.post("week:2026-W52")["pages"][0]["message_id"]
+        final_settings = replace(results.settings, game_icons={"VAL": "🛡️"})
+        restarted = MatchResultsCog(results.client, final_settings)
+        results.clock.instant = datetime(2026, 12, 25, 16, 30, tzinfo=timezone.utc)
+        await restarted.retry_publications()
+        assert "**🛡️ · Winterliga**" in results.output.messages[week_id].embeds[0].description
+        assert "⏰ 17:30 · 🔴 Live" in results.output.messages[week_id].embeds[0].description
+        assert "🛡️ VALORANT" in content(results.input)
+
+        results.clock.instant = datetime(2026, 12, 25, 18, 30, tzinfo=timezone.utc)
+        await restarted.retry_publications()
+        assert "🔴 Live" not in results.output.messages[week_id].embeds[0].description
+        assert restarted.store.get_match(int(added.match_id)).status == "scheduled"
+        assert not restarted.store.jobs()
+
+    asyncio.run(run())
+
+
+def test_admin_team_correction_and_completed_list(results):
+    async def run():
+        added = await results.add(publish=False, datum="25.12.26", uhrzeit="10:00")
+        store = results.cog.store
+        replacement_role = 52
+        store.save_team(str(replacement_role), dict(department="VAL", name="Academy", role=replacement_role, texts=[84], voice=74))
+        captain = SimpleNamespace(id=82, bot=False, roles=[SimpleNamespace(id=role) for role in (CAPTAIN, replacement_role, RL_TEAM)])
+        admin = results.interaction(channel_id=20, roles=[STAFF_ROLE_ID], ergebnis_id=added.match_id)
+        assert [choice.value for choice in await results.cog.correction_team_autocomplete(admin, "")] == [str(replacement_role)]
+        await results.cog.admin_edit.callback(results.cog, admin, added.match_id, neues_team=str(RL_TEAM), neuer_captain=captain)
+        assert "registriertes Team für dieses Spiel" in reply(admin)
+        await results.cog.admin_edit.callback(results.cog, admin, added.match_id, neues_team=str(replacement_role), neuer_captain=captain)
+        moved = store.get_match(int(added.match_id))
+        assert (moved.team_display_name, moved.team_role_id, moved.created_by, moved.owner_id) == ("Academy", replacement_role, 42, 82)
+
+        ctx = results.interaction(user_id=82, roles=[CAPTAIN, replacement_role])
+        await results.cog.match_result.callback(results.cog, ctx, added.match_id, 2, 1)
+        await results.cog.list_matches.callback(results.cog, ctx, status="completed", team=str(replacement_role), tage_zurueck=0, limit=1)
+        card = ctx.response.send_message.await_args.kwargs
+        assert "Academy 2:1 Gegner" in card["embed"].description
+        assert all(button.disabled for button in card["view"].children)
 
     asyncio.run(run())
 
@@ -446,8 +519,9 @@ def test_empty_edit_and_invalid_record_do_not_change_posts(results):
 def test_calendar_focus_list_modal_cancel_and_transfer(results):
     async def run():
         icon = "<:valorant_icon:123456789012345678>"
-        results.cog.settings = replace(results.settings, game_icons={"VAL": icon})
-        live = await results.add(gegner_team="Live Team", datum="25.12.26", uhrzeit="16:30")
+        results.cog.settings = results.cog.calendar.settings = replace(results.settings, game_icons={"VAL": icon})
+        live = await results.add(gegner_team="Live Team", datum="25.12.26", uhrzeit="16:30",
+                                 stream_link="https://example.com/live")
         soon = await results.add(gegner_team="Soon Team", datum="2026-12-25", uhrzeit="20:00")
         awaiting = await results.add(gegner_team="Past Team", datum="25.12.26", uhrzeit="10:00")
         await results.add(results.interaction(user_id=82), gegner_team="Anderes Team", datum="26.12.26", uhrzeit="20:00")
@@ -456,13 +530,15 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         week_card, = results.output.messages[week_post["message_id"]].embeds
         assert "### Freitag, 25.12." in week_card.description
         assert f"### Samstag, 26.12.\n\n**{icon} · Winterliga**\n\n⚔️ **München – Anderes Team**" in week_card.description
-        assert "⚔️ **München – Live Team**\n⏰ 16:30" in week_card.description
+        assert "⚔️ **München – Live Team**\n⏰ 16:30 · 🔴 Live" in week_card.description
         assert week_card.description.count(f"**{icon} · Winterliga**\n\n") == 2
 
         focus_page = results.cog.store.post("focus:calendar")["pages"][0]
         focus_embed = results.output.messages[focus_page["message_id"]].embeds[0]
         focus = {field.name: field.value for field in focus_embed.fields}
         assert "Live Team" in focus["Voraussichtlich live"]
+        assert icon in focus["Voraussichtlich live"]
+        assert "[Stream](https://example.com/live)" in focus["Voraussichtlich live"]
         assert "Soon Team" in focus["Demnächst"]
         assert set(focus) == {"Voraussichtlich live", "Demnächst"}
         assert all("Past Team" not in value and "Anderes Team" not in value for value in focus.values())
@@ -485,11 +561,24 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         selection = listing["view"].select
         selection._values = [awaiting.match_id]
         await selection.callback(ctx)
+        card = ctx.response.send_message.await_args.kwargs["view"]
+        await card.result.callback(ctx)
         modal = ctx.response.send_modal.await_args.args[0]
         modal.own_score._value = "2"
         modal.opponent_score._value = "0"
         await modal.on_submit(results.interaction())
-        await results.cog.cancel.callback(results.cog, results.interaction(), soon.match_id)
+        selection._values = [soon.match_id]
+        await selection.callback(ctx)
+        card = ctx.response.send_message.await_args.kwargs["view"]
+        assert card.result.disabled
+        await card.cancel.callback(ctx)
+        assert card.cancel.label == "Absage bestätigen"
+        assert results.cog.store.get_match(int(soon.match_id)).status == "scheduled"
+        await card.cancel.callback(results.interaction())
+        await selection.callback(ctx)
+        reopened = ctx.response.send_message.await_args.kwargs
+        assert reopened["embed"].title.endswith("Abgesagt")
+        assert all(button.disabled for button in reopened["view"].children)
         await results.cog.transfer.callback(
             results.cog, results.interaction(channel_id=20, roles=[STAFF_ROLE_ID]), live.match_id,
             SimpleNamespace(bot=False, id=82, roles=results.interaction().user.roles),
@@ -506,6 +595,7 @@ def test_calendar_focus_list_modal_cancel_and_transfer(results):
         assert store.get_match(int(live.match_id)).owner_id == 82
         assert [event["action"] for event in store.events()[-4:]] == ["result", "cancel", "transfer", "result"]
         assert "Abgesagt" in content(results.output)
+        assert "🔴 Live" not in content(results.output)
         assert "Matchkalender · Live" not in content(results.output)
 
     asyncio.run(run())

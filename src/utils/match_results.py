@@ -3,7 +3,8 @@
 import json
 import os
 import re
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -43,6 +44,9 @@ class ResultsSettings:
     manager_role_ids: frozenset[int] = frozenset()
     teams_file: Path | None = None
     game_icons: dict[str, str] | None = None
+
+    def with_current_icon(self, match: Match) -> Match:
+        return replace(match, game_icon=(self.game_icons or {}).get(match.game, ""))
 
     @classmethod
     def from_env(cls, guild_id: int, file_path: Path, *, teams_file: Path | None = None) -> "ResultsSettings | None":
@@ -187,13 +191,15 @@ def match_links(match: Match) -> list[str]:
     return links
 
 
-def match_block(match: Match) -> str:
+def match_block(match: Match, *, live: bool) -> str:
     escape = discord.utils.escape_markdown
     timing = [f"⏰ {match.local_start:%H:%M}"]
     if match.format:
         timing.append(escape(match.format))
     if match.status == "cancelled":
         timing.append("**Abgesagt**")
+    elif live and match.status == "scheduled":
+        timing.append("🔴 Live")
     timing.extend(match_links(match))
     return f"⚔️ **{team_pair(match, show_result=True)}**\n{' · '.join(timing)}"
 
@@ -244,7 +250,7 @@ def week_heading(week: str) -> str:
     return f"## Matchkalender · KW {number}/{year}\n{first:%d.%m.} – {last:%d.%m.%Y} · Deutsche Ortszeit"
 
 
-def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
+def weekly_pages(week: str, matches: list[Match], *, live_ids: Collection[int] = ()) -> list[PublicationPage]:
     groups: dict[tuple[date, str, str], list[Match]] = {}
     for match in matches:
         group_key = match.local_start.date(), match.game, match.league.casefold()
@@ -262,7 +268,7 @@ def weekly_pages(week: str, matches: list[Match]) -> list[PublicationPage]:
         competition_heading = f"**{game} · {escape(lead_match.league)}**\n\n"
         prefix = competition_heading if day == previous_day else day_heading + competition_heading
         for match in entries:
-            block = match_block(match)
+            block = match_block(match, live=match.id in live_ids)
             section = prefix + block
             description = f"{body}\n\n{section}" if body else section
             if body and discord_length(description) > 4096:
@@ -299,9 +305,14 @@ def focus_page(matches: list[Match], now: datetime) -> PublicationPage | None:
             continue
         lines = []
         for match in matches[:2]:
-            game = discord.utils.escape_markdown(display_game(match))
+            game = display_game(match)
             lines.append(f"**{match.local_start:%d.%m. · %H:%M Uhr}** · {game}\n{team_pair(match, name_limit=45)} · #{match.id}")
         if len(matches) > 2:
             lines.append(f"Weitere Matches: {len(matches) - 2}")
+        for index, match in enumerate(matches[:2]):
+            for link in match_links(match):
+                addition = f" · {link}"
+                if discord_length("\n\n".join(lines) + addition) <= 1024:
+                    lines[index] += addition
         embed.add_field(name=label, value="\n\n".join(lines), inline=False)
     return PublicationPage(page_marker("focus:calendar", 0), (embed,)) if embed.fields else None
