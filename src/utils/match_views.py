@@ -50,7 +50,6 @@ def match_actions(match: Match, now: datetime) -> discord.ui.ActionRow | None:
     row = discord.ui.ActionRow()
     for action, label, style in (
         ("edit", "Bearbeiten", discord.ButtonStyle.secondary),
-        ("links", "Links", discord.ButtonStyle.secondary),
         ("cancel", "Absagen", discord.ButtonStyle.danger),
         ("result", "Ergebnis eintragen", discord.ButtonStyle.primary),
     ):
@@ -115,19 +114,28 @@ class MatchListView(CaptainView):
         await interaction.response.edit_message(embed=self.render(self.cog.now()), view=self)
 
 
-class MatchEditModal(discord.ui.Modal, title="Match bearbeiten"):
-    def __init__(self, cog: "MatchResultsCog", match: Match):
-        super().__init__(timeout=300)
+class MatchForm(discord.ui.Modal):
+    def __init__(self, cog: "MatchResultsCog", match: Match | None = None, *, team: str | None = None):
+        super().__init__(title="Match bearbeiten" if match else "Match eintragen", timeout=300)
         self.cog = cog
         self.match = match
-        self.opponent = discord.ui.TextInput(default=match.opponent, max_length=80)
-        self.kickoff = discord.ui.TextInput(default=f"{match.local_start:%d.%m.%Y %H:%M}", max_length=40)
-        self.league = discord.ui.TextInput(default=match.league, max_length=80)
-        self.series = discord.ui.TextInput(default=match.format, required=False, max_length=24)
+        self.team = team
+        self.opponent = discord.ui.TextInput(default=match.opponent if match else None, max_length=80)
+        self.kickoff = discord.ui.TextInput(default=f"{match.local_start:%d.%m.%Y %H:%M}" if match else None, max_length=40)
+        self.league = discord.ui.TextInput(default=match.league if match else None, max_length=80)
+        self.series = discord.ui.TextInput(default=match.format if match else None, required=False, max_length=24)
+        links = None
+        if match and (match.stream_url or match.match_page_url):
+            links = f"{match.stream_url or '-'}\n{match.match_page_url or '-'}"
+        self.links = discord.ui.TextInput(default=links, required=False, style=discord.TextStyle.paragraph, max_length=610)
         self.add_item(discord.ui.Label(text="Gegner", component=self.opponent))
         self.add_item(discord.ui.Label(text="Datum und Uhrzeit", component=self.kickoff, description="Zum Beispiel morgen 20:30"))
         self.add_item(discord.ui.Label(text="Liga oder Turnier", component=self.league))
         self.add_item(discord.ui.Label(text="Serienformat", component=self.series, description="Zum Beispiel BO3"))
+        self.add_item(discord.ui.Label(
+            text="Öffentliche Links", component=self.links,
+            description="Erste Zeile Stream, zweite Zeile Matchseite. - überspringt oder entfernt den Link.",
+        ))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         parts = self.kickoff.value.split()
@@ -135,25 +143,13 @@ class MatchEditModal(discord.ui.Modal, title="Match bearbeiten"):
             await interaction.response.send_message("Gib Datum und Uhrzeit an, zum Beispiel `morgen 20:30`.", ephemeral=True)
             return
         day, start_time = parts
+        stream, _, match_page = self.links.value.partition("\n")
         fields = dict(gegner_team=self.opponent.value, datum=day, uhrzeit=start_time, liga=self.league.value,
-                      format=self.series.value)
-        await self.cog._change(interaction, str(self.match.id), fields, action="edit", expected_update=self.match.updated_at)
-
-
-class MatchLinksModal(discord.ui.Modal, title="Matchlinks bearbeiten"):
-    def __init__(self, cog: "MatchResultsCog", match: Match):
-        super().__init__(timeout=300)
-        self.cog = cog
-        self.match = match
-        self.stream = discord.ui.TextInput(default=match.stream_url or None, required=False, max_length=300)
-        self.match_page = discord.ui.TextInput(default=match.match_page_url or None, required=False, max_length=300)
-        self.add_item(discord.ui.TextDisplay("Leere Felder entfernen den jeweiligen Link."))
-        self.add_item(discord.ui.Label(text="Stream-Link", component=self.stream))
-        self.add_item(discord.ui.Label(text="Matchseiten-Link", component=self.match_page))
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        fields = dict(stream_link=self.stream.value, match_link=self.match_page.value)
-        await self.cog._change(interaction, str(self.match.id), fields, action="edit", expected_update=self.match.updated_at)
+                      format=self.series.value, stream_link=stream, match_link=match_page)
+        if self.match is None:
+            await self.cog._change(interaction, None, fields | {"mein_team": self.team}, action="add")
+        else:
+            await self.cog._change(interaction, str(self.match.id), fields, action="edit", expected_update=self.match.updated_at)
 
 
 class MatchResultModal(discord.ui.Modal, title="Matchergebnis eintragen"):

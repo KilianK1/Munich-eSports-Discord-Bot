@@ -19,7 +19,7 @@ from utils.match_views import match_actions
 
 logger = logging.getLogger("munich_esports_bot.match_publication")
 SYNC_ERRORS = (OSError, SQLiteError, ValueError, discord.DiscordException)
-DISPLAY_VERSION = "5"
+DISPLAY_VERSION = "6"
 
 
 class DiscordCalendar:

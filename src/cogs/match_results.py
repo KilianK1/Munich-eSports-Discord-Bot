@@ -22,7 +22,7 @@ from utils.match_results import (
     LIVE_LABEL, MATCH_DAY_PRESETS, NO_MENTIONS, ResultsSettings, discord_id, match_fields,
     parse_match_time, parse_week,
 )
-from utils.match_views import CancelMatchView, MatchAction, MatchEditModal, MatchLinksModal, MatchListView, MatchResultModal
+from utils.match_views import CancelMatchView, MatchAction, MatchForm, MatchListView, MatchResultModal
 from utils.scheduled import member_has_any_role, weekday_name
 
 
@@ -260,7 +260,26 @@ class MatchResultsCog(commands.Cog):
             liga=liga, format=format, stream_link=stream_link, match_link=match_link,
         ), action="add")
 
+    @match_group.command(name="add-form", description="Öffnet ein Formular für ein neues Match")
+    @app_commands.describe(mein_team="Bei genau einem Team automatisch, sonst Team auswählen")
+    async def result_add_form(self, interaction: discord.Interaction, mein_team: str | None = None) -> None:
+        game = self._input_game(interaction)
+        if game is None:
+            await interaction.response.send_message(self._input_channel_hint(interaction), ephemeral=True)
+            return
+        try:
+            team_role = self._select_team(interaction, game, mein_team)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except (OSError, SQLiteError):
+            logger.exception("Could not look up eligible teams for the add form.")
+            await interaction.response.send_message(STORAGE_ERROR, ephemeral=True)
+            return
+        await interaction.response.send_modal(MatchForm(self, team=str(team_role)))
+
     @result_add.autocomplete("mein_team")
+    @result_add_form.autocomplete("mein_team")
     async def team_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         game = self._input_game(interaction)
         if game is None:
@@ -419,10 +438,8 @@ class MatchResultsCog(commands.Cog):
         if match.status != "scheduled":
             await interaction.response.send_message("Dieses Match ist bereits abgeschlossen oder abgesagt.", ephemeral=True)
             return
-        if action == "edit":
-            await interaction.response.send_modal(MatchEditModal(self, match))
-        elif action == "links":
-            await interaction.response.send_modal(MatchLinksModal(self, match))
+        if action in {"edit", "links"}:
+            await interaction.response.send_modal(MatchForm(self, match))
         elif action == "cancel":
             await interaction.response.send_message(
                 f"Match `#{match.id}` wirklich absagen?", view=CancelMatchView(self, interaction.user.id, match), ephemeral=True,

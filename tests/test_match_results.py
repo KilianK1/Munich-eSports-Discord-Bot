@@ -308,7 +308,7 @@ def test_persistent_match_actions_match_user_permissions(results):
         assert "view" not in own.edit_original_response.await_args.kwargs and "embed" not in own.edit_original_response.await_args.kwargs
         message = match_message(results, own.match_id)
         assert message.view.is_persistent()
-        assert [action.item.label for action in match_buttons(message).values()] == ["Bearbeiten", "Links", "Absagen", "Ergebnis eintragen"]
+        assert [action.item.label for action in match_buttons(message).values()] == ["Bearbeiten", "Absagen", "Ergebnis eintragen"]
         foreign = await results.add(results.interaction(user_id=82), publish=False, gegner_team="Fremder Gegner")
         other_channel = await results.add(results.interaction(channel_id=11), publish=False)
         captain = results.interaction(command="edit")
@@ -368,35 +368,66 @@ def test_match_post_edit_preserves_fields_and_rejects_stale_submissions(results)
         modal = ctx.response.send_modal.await_args.args[0]
         assert modal.kickoff.default == "31.12.2026 19:00"
         assert modal.series.default == "BO3"
+        assert modal.links.default == "https://example.com/stream\nhttps://example.com/match"
         modal.kickoff._value = "morgen 2030"
+        modal.links._value = "-\nhttps://example.com/match"
         await modal.on_submit(ctx)
 
         match = results.cog.store.get_match(int(created.match_id))
         assert match.local_start.strftime("%d.%m. %H:%M") == "26.12. 20:30"
         assert match.format == "BO3"
-        assert match.stream_url == "https://example.com/stream" and match.match_page_url == "https://example.com/match"
+        assert not match.stream_url and match.match_page_url == "https://example.com/match"
         await modal.on_submit(ctx)
         assert "inzwischen geändert" in reply(ctx)
 
     asyncio.run(run())
 
 
-def test_match_post_link_editor_uses_two_independent_fields(results):
+def test_add_form_infers_team_and_uses_match_publication(results):
     async def run():
-        created = await results.add(stream_link="https://example.com/stream", match_link="https://example.com/match")
-        action = match_buttons(match_message(results, created.match_id))["links"]
-        ctx = results.interaction()
-        await action.callback(ctx)
-        modal = ctx.response.send_modal.await_args.args[0]
-        assert modal.stream.default == "https://example.com/stream"
-        assert modal.match_page.default == "https://example.com/match"
+        cog = results.cog
+        for denied in (results.interaction(channel_id=20), results.interaction(roles=[TEAM])):
+            await cog.result_add_form.callback(cog, denied)
+            denied.response.send_modal.assert_not_called()
+            assert denied.response.send_message.await_args.kwargs["ephemeral"]
 
-        modal.stream._value = ""
-        modal.match_page._value = "https://example.com/new-match"
-        await modal.on_submit(ctx)
-        match = results.cog.store.get_match(int(created.match_id))
-        assert not match.stream_url and match.match_page_url == "https://example.com/new-match"
-        assert match.opponent == "Gegner" and match.league == "Winterliga"
+        ctx = results.interaction()
+        await cog.result_add_form.callback(cog, ctx)
+        modal = ctx.response.send_modal.await_args.args[0]
+        assert modal.title == "Match eintragen" and len(modal.children) == 5
+        assert modal.links.default is None and not cog.store.list_matches()
+
+        modal.opponent._value = "Formulargegner"
+        modal.kickoff._value = "morgen 20:30"
+        modal.league._value = "Winterliga"
+        modal.series._value = "BO3"
+        modal.links._value = "-\nhttps://example.com/match"
+        revoked = results.interaction(roles=[CAPTAIN])
+        await modal.on_submit(revoked)
+        assert "registrierte Teamrolle" in reply(revoked) and not cog.store.list_matches()
+
+        submitted = results.interaction()
+        await modal.on_submit(submitted)
+        submitted.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        await cog.retry_publications()
+        match, = cog.store.list_matches()
+        assert match.team_role_id == TEAM and match.local_start.strftime("%d.%m. %H:%M") == "26.12. 20:30"
+        assert match.format == "BO3" and not match.stream_url and match.match_page_url == "https://example.com/match"
+        assert "Formulargegner" in content(results.input) and "Formulargegner" in content(results.output)
+        assert results.input.pings == [(match_message(results, match.id).id, TEAM)]
+
+    asyncio.run(run())
+
+
+def test_add_form_allows_choosing_one_of_multiple_teams(results):
+    async def run():
+        cog = results.cog
+        cog.store.save_team("52", dict(department="VAL", name="Academy", role=52, texts=[82], voice=72))
+        ctx = results.interaction(roles=[CAPTAIN, TEAM, 52])
+        await cog.result_add_form.callback(cog, ctx)
+        assert "Vorschlagsliste" in ctx.response.send_message.await_args.args[0]
+        await cog.result_add_form.callback(cog, ctx, mein_team="52")
+        assert ctx.response.send_modal.await_args.args[0].team == "52"
 
     asyncio.run(run())
 
@@ -890,6 +921,8 @@ def test_results_extension_registers_guild_commands_only_when_configured(monkeyp
             group = next(command for command in registered if command.name == "match")
             add = group.get_command("add")
             assert {option.name for option in add.parameters if option.autocomplete} == {"mein_team", "gegner_team", "liga", "datum", "uhrzeit", "format"}
+            option, = group.get_command("add-form").parameters
+            assert option.name == "mein_team" and option.autocomplete and not option.required
             for name in ("add", "edit", "admin-edit"):
                 assert "BO3" in group.get_command(name).get_parameter("format").description
             assert group.get_command("result").get_parameter("ergebnis_id").autocomplete
