@@ -618,6 +618,8 @@ def test_results_extension_registers_guild_commands_only_when_configured(monkeyp
             group = next(command for command in registered if command.name == "match")
             add = group.get_command("add")
             assert {option.name for option in add.parameters if option.autocomplete} == {"mein_team", "gegner_team", "liga", "datum", "uhrzeit", "format"}
+            for name in ("add", "edit", "admin-edit"):
+                assert "BO3" in group.get_command(name).get_parameter("format").description
             assert group.get_command("result").get_parameter("ergebnis_id").autocomplete
             assert not client.tree.get_commands()
 

@@ -30,6 +30,7 @@ STORAGE_ERROR = "Die Matchdaten konnten nicht gelesen oder gespeichert werden. B
 MANAGER_REQUIRED = "Dieser Befehl ist für die Verwaltung bestimmt."
 INPUT_CHANNEL_REQUIRED = "Nutze diesen Befehl in einem Eingabekanal für Ergebnisse."
 MATCH_SELECTION = "Match per Vorschlag auswählen oder Match-ID eingeben"
+FORMAT_DESCRIPTION = "Serienformat, z. B. BO3 (zwei Siege nötig)"
 LEGACY_COMMANDS = {"result_add", "result_edit", "result_delete", "result_sync"}
 STORAGE_ERRORS = (OSError, SQLiteError, ValueError)
 
@@ -239,6 +240,7 @@ class MatchResultsCog(commands.Cog):
         liga="Liga oder Turnier auswählen oder einen neuen Namen eingeben",
         gegner_team="Gegner aus früheren Matches oder neuer Name",
         mein_team="Bei genau einem Team automatisch, sonst Team auswählen",
+        format=FORMAT_DESCRIPTION,
         stream_link="Öffentlicher Link zum Stream", match_link="Öffentlicher Link zur Matchseite",
     )
     async def result_add(
@@ -262,7 +264,7 @@ class MatchResultsCog(commands.Cog):
         return string_choices(sorted(((name, str(role_id)) for role_id, name in teams.items()), key=lambda team: team[0].casefold()), current)
 
     @match_group.command(name="edit", description="Ändert die angegebenen Felder eines eigenen Matches")
-    @app_commands.describe(ergebnis_id=MATCH_SELECTION)
+    @app_commands.describe(ergebnis_id=MATCH_SELECTION, format=f"{FORMAT_DESCRIPTION}. Mit - entfernen.")
     async def result_edit(
         self, interaction: discord.Interaction, ergebnis_id: str,
         gegner_team: str | None = None, datum: str | None = None, uhrzeit: str | None = None,
@@ -275,7 +277,7 @@ class MatchResultsCog(commands.Cog):
         ), action="edit")
 
     @match_group.command(name="admin-edit", description="Ändert ein Match als Teil der Verwaltung")
-    @app_commands.describe(ergebnis_id=MATCH_SELECTION)
+    @app_commands.describe(ergebnis_id=MATCH_SELECTION, format=f"{FORMAT_DESCRIPTION}. Mit - entfernen.")
     async def admin_edit(
         self, interaction: discord.Interaction, ergebnis_id: str, gegner_team: str | None = None,
         datum: str | None = None, uhrzeit: str | None = None, liga: str | None = None,
