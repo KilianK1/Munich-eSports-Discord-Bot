@@ -171,25 +171,28 @@ def team_pair(match: Match, name_limit: int | None = None, *, show_result: bool 
     return f"{own} – {opponent}"
 
 
-def match_details(match: Match) -> str:
-    escape = discord.utils.escape_markdown
-    details = [escape(match.league)]
-    if match.format:
-        details.append(escape(match.format))
+def match_links(match: Match) -> list[str]:
+    links = []
     for label, url in (("Stream", match.stream_url), ("Matchseite", match.match_page_url)):
         if url:
             target = url.replace("(", "%28").replace(")", "%29")
-            details.append(f"[{label}]({target})")
-    return " · ".join(details)
+            links.append(f"[{label}]({target})")
+    return links
 
 
 def match_block(match: Match) -> str:
-    game = match.game_icon or discord.utils.escape_markdown(display_game(match))
-    status = " · **Abgesagt**" if match.status == "cancelled" else ""
-    return (
-        f"⚔️ **{team_pair(match, show_result=True)}**\n"
-        f"⏰ {match.local_start:%H:%M}{status} · {game} · {match_details(match)}"
-    )
+    escape = discord.utils.escape_markdown
+    game = match.game_icon or escape(display_game(match))
+    format_label = f" · {escape(match.format)}" if match.format else ""
+    timing = [f"⏰ {match.local_start:%H:%M}"]
+    if match.status == "cancelled":
+        timing.append("**Abgesagt**")
+    timing.extend(match_links(match))
+    return "\n".join((
+        f"{game} · {escape(match.league)}",
+        f"⚔️ **{team_pair(match, show_result=True)}**{format_label}",
+        " · ".join(timing),
+    ))
 
 
 def page_marker(key: str, index: int) -> str:
@@ -213,10 +216,15 @@ class PublicationPage:
 def match_page(match: Match) -> PublicationPage:
     status, colour = MATCH_STYLES[match.status]
     start = match.local_start
+    escape = discord.utils.escape_markdown
+    details = [escape(match.league)]
+    if match.format:
+        details.append(escape(match.format))
+    details.extend(match_links(match))
     description = (
         f"**{team_pair(match, show_result=True)}**\n\n"
         f"{WEEKDAYS[start.weekday()]}, {start:%d.%m.%Y} · **{start:%H:%M} Uhr**\n"
-        f"{match_details(match)}"
+        f"{' · '.join(details)}"
     )
     embed = discord.Embed(title=f"{display_game(match)} · {status}", description=description, colour=colour)
     return PublicationPage(page_marker(f"match:{match.id}", 0), (embed,))
